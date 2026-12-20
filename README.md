@@ -40,6 +40,9 @@ creating the invite, or choose **Manage > Share my key** next to someone who has
 A key the person saves themselves takes priority. Only the admin can install updates, download the whole database,
 and invite or remove people. Removing someone deletes everything they saved.
 
+Only invite people you trust. The server fetches the links they save from inside your network, and uses your
+Instagram cookies for their videos if you've added them.
+
 Upgrading from before 1.8? Your password becomes an account named `admin`, which keeps everything you saved.
 Sign in with `admin` and your usual password.
 
@@ -70,11 +73,22 @@ Open the server's address on your phone. The layout adapts, and **Add to Home Sc
 To share links straight into it you have two options:
 
 - **Android:** install it from an **HTTPS** address, and "Shelf" appears in the share sheet.
-- **iPhone:** make a Shortcut that shows in the share sheet, accepts URLs, and runs **Get Contents of URL**:
-  - URL: `https://your-server/api/save`
-  - Method: `POST`
-  - Header: `Authorization` = `Bearer your-access-token` (from **Settings > Access tokens**)
-  - JSON body: `url` = Shortcut Input
+- **iPhone:** make a Shortcut (steps below).
+
+### iPhone Shortcut
+
+1. In **Settings > Access tokens**, create a token and copy it. It's only shown once.
+2. In the Shortcuts app, make a new shortcut called "Add to Shelf". In its details, turn on **Show in Share Sheet**
+   and set it to receive **URLs** only.
+3. Add **Get Contents of URL** with the address `https://your-server/api/save`.
+4. Set **Method** to `POST`.
+5. Add a header named `Authorization` with the value `Bearer your-access-token`. Keep the word `Bearer` and the
+   space after it.
+6. Set **Request Body** to **JSON** and add one text field named `url`, with **Shortcut Input** as its value.
+
+If it doesn't save, add a **Show Result** action at the end to see the server's reply.
+
+You can also drag the **Save to Shelf** bookmarklet from **Settings** to your browser's bookmarks bar.
 
 For HTTPS, put it behind a reverse proxy, or use Tailscale (`tailscale serve --bg 8080`), which also lets you
 reach it away from home without opening a port. Don't expose it to the internet over plain HTTP.
@@ -183,7 +197,8 @@ That adds a cron job that runs `update.sh` every minute. It does nothing until y
 
 To publish a release, set the new version in `package.json`, commit and push, then create a release on GitHub
 whose tag is that version with a `v` in front, such as `v1.6.0`. Its description is shown as what's new. A
-release whose `package.json` doesn't match its tag is refused.
+release whose `package.json` doesn't match its tag is refused. Pushing a tag isn't enough: the app only offers
+published releases.
 
 Anyone who can push to that repository, or sign in to your GitHub account, could run code on your server through
 a release, so turn on two-factor sign-in for GitHub. To turn updating off, run `crontab -e` and delete the
