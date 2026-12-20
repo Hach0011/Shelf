@@ -40,8 +40,8 @@ creating the invite, or choose **Manage > Share my key** next to someone who has
 A key the person saves themselves takes priority. Only the admin can install updates, download the whole database,
 and invite or remove people. Removing someone deletes everything they saved.
 
-Only invite people you trust. The server fetches the links they save from inside your network, and uses your
-Instagram cookies for their videos if you've added them.
+Invited users can't save pages from your private network, and their videos are downloaded without your
+Instagram cookies. Only the admin's saves can do either.
 
 Upgrading from before 1.8? Your password becomes an account named `admin`, which keeps everything you saved.
 Sign in with `admin` and your usual password.

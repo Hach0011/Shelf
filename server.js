@@ -147,6 +147,8 @@ const adminKey = () => {
 };
 const keyFor = (user) => user?.api_key || (user?.admin || user?.shared_key ? adminKey() : '');
 const keyOf = (item) => keyFor(getUser(item.user_id));
+// Only the admin's saves may reach the server's own network or use its Instagram cookies.
+const isAdmin = (userId) => Boolean(getUser(userId)?.admin);
 // Column names come from this file only, never from a request.
 const update = (id, fields) => db.prepare(
   `UPDATE items SET ${Object.keys(fields).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`,
@@ -175,14 +177,14 @@ function queueThumb(id) {
     if (!item || item.thumb) return;
     // No picture named by the page: use the first one in the article.
     const source = item.image || item.content.match(/<img[^>]+src="([^"]+)"/)?.[1].replaceAll('&amp;', '&');
-    if (source && await makeThumb(source, item.url, thumbFile(id))) update(id, { thumb: 1 });
+    if (source && await makeThumb(source, item.url, thumbFile(id), isAdmin(item.user_id))) update(id, { thumb: 1 });
   }).catch((err) => console.warn(`Thumbnail for item ${id}:`, err.message));
 }
 
 async function loadArticle(id, pageHtml) {
-  const { url, text } = getItem(id);
+  const { url, text, user_id: userId } = getItem(id);
   try {
-    const page = pageHtml ? extract(pageHtml, url) : await fetchAndExtract(url);
+    const page = pageHtml ? extract(pageHtml, url) : await fetchAndExtract(url, isAdmin(userId));
     if (!page.text) throw new Error('No readable text was found. Try saving it with the browser extension.');
     update(id, { ...page, state: 'ready', error: '' });
   } catch (err) {
@@ -233,7 +235,7 @@ function queueVideo(id) {
     const item = getItem(id);
     if (!item) return;
     try {
-      const r = await analyseVideo(item.url, keyOf(item));
+      const r = await analyseVideo(item.url, keyOf(item), isAdmin(item.user_id));
       update(id, {
         title: r.title,
         byline: r.uploader,

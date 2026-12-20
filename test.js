@@ -466,3 +466,60 @@ test('server: sign in, save, read, summarise, organise, delete', async (t) => {
   assert.equal((await api({ url: 'https://example.com/post' })).status, 401, 'a revoked token stops working');
   assert.match((await post('/logout')).headers.get('set-cookie'), /Max-Age=0/);
 });
+
+test('an invited user cannot reach the private network or use the Instagram cookies', async (t) => {
+  let hits = 0;
+  const internal = http.createServer((req, res) => {
+    hits++;
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(`<article><h1>Router</h1><p>${'PRIVATE-PAGE '.repeat(60)}</p></article>`);
+  }).listen(0);
+  await once(internal, 'listening');
+  const dir = await mkdtemp(path.join(tmpdir(), 'rl-guest-'));
+  // A stand-in for yt-dlp that notes what it was asked to do.
+  const args = path.join(dir, 'yt-dlp.log');
+  await writeFile(path.join(dir, 'yt-dlp'), `#!/bin/sh\necho "$@" >> "${args}"\nexit 1\n`, { mode: 0o755 });
+  await writeFile(path.join(dir, 'cookies.txt'), '# Netscape HTTP Cookie File\n');
+  const app = spawn(process.execPath, ['server.js'], {
+    cwd: import.meta.dirname,
+    env: { ...process.env, PORT: '0', DATA_DIR: dir, GITHUB_REPO: '', PATH: `${dir}${path.delimiter}${process.env.PATH}` },
+  });
+  t.after(async () => {
+    app.kill();
+    await once(app, 'exit');
+    internal.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const [line] = await once(app.stdout, 'data');
+  const base = `http://127.0.0.1:${String(line).match(/port (\d+)/)[1]}`;
+  const post = (url, form, cookie = '') => fetch(base + url, { method: 'POST', redirect: 'manual', headers: { cookie }, body: new URLSearchParams(form) });
+  const cookieOf = (res) => res.headers.get('set-cookie').split(';')[0];
+  const account = (name) => ({ name, password: 'long-enough', confirm: 'long-enough', key: `sk-ant-${'x'.repeat(30)}` });
+  const admin = cookieOf(await post('/setup', account('owner')));
+  const invite = (await (await post('/invites', {}, admin)).text()).match(/\/join\/([\w-]{43})/)[1];
+  const guest = cookieOf(await post(`/join/${invite}`, account('guest')));
+  const read = async (url, cookie) => (await fetch(base + (await post('/add', { url }, cookie)).headers.get('location'), { headers: { cookie } })).text();
+
+  const home = `127.0.0.1:${internal.address().port}`;
+  for (const url of [`http://${home}/`, `http://localhost:${internal.address().port}/a`, `http://[::ffff:127.0.0.1]:${internal.address().port}/`]) {
+    assert.doesNotMatch(await read(url, guest), /PRIVATE-PAGE/, url);
+  }
+  // A page sent by the extension can still name a picture on the private network.
+  const token = (await (await post('/tokens', { name: 't' }, guest)).text()).match(/shelf_[\w-]{43}/)[0];
+  await fetch(`${base}/api/save`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ url: `http://${home}/b`, html: `<meta property="og:image" content="http://${home}/cam.jpg"><article><p>${paragraph}</p></article>` }),
+  });
+  await new Promise((done) => setTimeout(done, 500));
+  assert.equal(hits, 0, 'nothing inside the network was contacted for the guest');
+  assert.match(await read(`http://${home}/mine`, admin), /PRIVATE-PAGE/, 'the admin can still save local pages');
+
+  const downloads = async (cookie, code) => {
+    await rm(args, { force: true });
+    await post('/add', { url: `https://www.instagram.com/reel/${code}/` }, cookie);
+    for (let i = 0; i < 50 && !existsSync(args); i++) await new Promise((done) => setTimeout(done, 100));
+    return readFile(args, 'utf8');
+  };
+  assert.doesNotMatch(await downloads(guest, 'abc'), /--cookies/);
+  assert.match(await downloads(admin, 'def'), /--cookies/);
+});
