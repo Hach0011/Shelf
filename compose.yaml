@@ -7,7 +7,9 @@ services:
       # Once a certificate is installed, plain HTTP only sends visitors on to HTTPS. See the README.
       - "80:8080"
       - "443:8443"
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     volumes:
       - data:/data
       # Releases uploaded in the web app wait here for update.sh.

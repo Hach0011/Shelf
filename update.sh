@@ -37,8 +37,11 @@ main() {
   local tag repo image
   tag=$(head -c 40 updates/working | tr -d '\r\n')
   [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "\"$tag\" is not a release tag."
-  repo=$(sed -n 's/^GITHUB_REPO=//p' .env | tr -d "\r\"' " | tail -n 1)
-  [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "GITHUB_REPO is not set in .env on the server."
+  repo=LiamHammersley/Shelf
+  if grep -q '^GITHUB_REPO=' .env 2> /dev/null; then
+    repo=$(sed -n 's/^GITHUB_REPO=//p' .env | tr -d "\r\"' " | tail -n 1)
+  fi
+  [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "GITHUB_REPO in .env on the server is not like owner/name."
   status "Downloading $tag and building it. This takes a few minutes."
 
   { git init -q "$stage" \

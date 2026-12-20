@@ -11,14 +11,16 @@ import { parseExport } from './lib/import.js';
 import { makeThumb } from './lib/thumbs.js';
 import { analyseVideo, isInstagram } from './lib/video.js';
 import {
-  highlightsPage, listPage, loginPage, messagePage, readerPage, savePage, settingsPage, updatePage,
+  highlightsPage, listPage, loginPage, messagePage, readerPage, savePage, settingsPage, setupPage, updatePage,
 } from './lib/views.js';
 
-const PASSWORD = process.env.APP_PASSWORD;
-if (!PASSWORD || PASSWORD.length < 8) {
-  console.error('Set APP_PASSWORD (at least 8 characters).');
+// The password and Claude key can be set in the app or in .env. The app's own settings win.
+const ENV_PASSWORD = process.env.APP_PASSWORD || '';
+if (ENV_PASSWORD && ENV_PASSWORD.length < 8) {
+  console.error('APP_PASSWORD must be at least 8 characters.');
   process.exit(1);
 }
+const ENV_KEY = process.env.ANTHROPIC_API_KEY || '';
 const PORT = Number(process.env.PORT) || 8080;
 const DATA_DIR = path.resolve(process.env.DATA_DIR || 'data');
 const MAX_BODY = 20 * 1024 * 1024;
@@ -57,6 +59,10 @@ db.exec(`
     note TEXT NOT NULL DEFAULT '',
     pos INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS settings (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS tokens (
     id INTEGER PRIMARY KEY,
@@ -402,7 +408,19 @@ async function storageUsed() {
   return `${(sizes.reduce((a, b) => a + b, 0) / 1024 / 1024).toFixed(1)} MB`;
 }
 
-const settings = async (req, result, token) => settingsPage({
+const SAVED = {
+  password: 'Password changed. Your other browsers have been signed out.',
+  key: 'Claude API key saved.',
+  'key-removed': 'Claude API key removed.',
+};
+const settings = async (req, result, token, error) => settingsPage({
+  account: {
+    error,
+    notice: SAVED[new URL(req.url, 'http://localhost').searchParams.get('saved')],
+    passwordFrom: setting('password') ? 'app' : 'env',
+    keyFrom: setting('anthropic_key') ? 'app' : ENV_KEY ? 'env' : '',
+    keyEnd: (setting('anthropic_key') || ENV_KEY).slice(-4),
+  },
   side: sidebar(req, 'settings'), origin: originOf(req), result, token, backups: backupNames(), update: await updateState(),
   cert: CERT && { expires: CERT.expires.toISOString(), days: certDaysLeft() },
   tokens: db.prepare('SELECT id, name, created_at, used_at FROM tokens ORDER BY id DESC').all(), storage: await storageUsed(), version: VERSION,
@@ -411,7 +429,8 @@ const settings = async (req, result, token) => settingsPage({
 // ---- New releases on GitHub ----
 // The app only checks and offers. update.sh on the server does the installing, and only of a release tag
 // from the repository named in its own .env, so the app never chooses what code runs.
-const REPO = /^[\w.-]+\/[\w.-]+$/.test(process.env.GITHUB_REPO ?? '') ? process.env.GITHUB_REPO : '';
+const REPO_SETTING = process.env.GITHUB_REPO ?? 'LiamHammersley/Shelf'; // set it empty to stop checking
+const REPO = /^[\w.-]+\/[\w.-]+$/.test(REPO_SETTING) ? REPO_SETTING : '';
 const GITHUB_API = process.env.GITHUB_API || 'https://api.github.com';
 let release = { tag: '', notes: '', checked: '', error: '' };
 function isNewer(tag) {
@@ -483,7 +502,42 @@ setInterval(dailyBackup, 60 * 60_000).unref();
 const digest = (v) => crypto.createHash('sha256').update(String(v)).digest();
 const same = (a, b) => crypto.timingSafeEqual(digest(a), digest(b));
 const tokenHash = (key) => digest(key).toString('hex');
-const SESSION = crypto.createHmac('sha256', PASSWORD).update('read-later-session').digest('hex');
+
+const setting = (name) => db.prepare('SELECT value FROM settings WHERE name = ?').get(name)?.value ?? '';
+const store = (name, value) => (value
+  ? db.prepare('INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value').run(name, value)
+  : db.prepare('DELETE FROM settings WHERE name = ?').run(name));
+
+// A password set in the app is kept only as a scrypt hash.
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  return `${salt.toString('hex')}:${crypto.scryptSync(password, salt, 32).toString('hex')}`;
+}
+function checkPassword(password) {
+  const stored = setting('password');
+  if (!stored) return Boolean(ENV_PASSWORD) && same(password, ENV_PASSWORD);
+  const [salt, hash] = stored.split(':');
+  return crypto.timingSafeEqual(crypto.scryptSync(String(password ?? ''), Buffer.from(salt, 'hex'), 32), Buffer.from(hash, 'hex'));
+}
+const passwordProblem = (password = '', confirm = '') => (password.length < 8 ? 'Use at least 8 characters for the password.'
+  : password.length > 200 ? 'Use at most 200 characters for the password.'
+    : password !== confirm ? "The two passwords don't match." : '');
+const validKey = (key) => /^sk-ant-[\w-]{20,300}$/.test(key);
+const needsSetup = () => !setting('password') && !ENV_PASSWORD;
+// Changing the password changes this, which signs out every other browser.
+const session = () => crypto.createHmac('sha256', setting('password') || ENV_PASSWORD).update('read-later-session').digest('hex');
+const signedIn = (req) => ({
+  'Set-Cookie': `session=${session()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${isHttps(req) ? '; Secure' : ''}`,
+});
+// ponytail: the Anthropic SDK reads this variable, so a key saved in the app reaches it this way.
+function applyKey() {
+  const key = setting('anthropic_key') || ENV_KEY;
+  if (key) process.env.ANTHROPIC_API_KEY = key;
+  else delete process.env.ANTHROPIC_API_KEY;
+}
+applyKey();
+// Setup needs this code from the server's log, so a stranger can't claim a new install before you do.
+const SETUP_CODE = crypto.randomBytes(6).toString('hex');
 
 const failures = new Map(); // ip -> { count, until }
 const blocked = (ip) => failures.get(ip)?.count >= 10 && failures.get(ip).until > Date.now();
@@ -590,25 +644,42 @@ async function handle(req, res) {
     return send(res, 403, messagePage('Not allowed', 'That request came from another website, so it was ignored.'));
   }
 
+  if (needsSetup()) {
+    if (pathname !== '/setup') return redirect(res, '/setup');
+    if (req.method !== 'POST') return send(res, 200, setupPage());
+    if (blocked(ip)) return send(res, 429, messagePage('Slow down', 'Too many failed attempts. Wait 15 minutes.'));
+    const form = await readBody(req);
+    if (!same(String(form.code ?? '').trim().toLowerCase(), SETUP_CODE)) {
+      fail(ip);
+      return send(res, 401, setupPage("That setup code isn't right. Check the server's log for the current one."));
+    }
+    const key = String(form.key ?? '').trim();
+    const problem = passwordProblem(form.password, form.confirm)
+      || (key && !validKey(key) && "That doesn't look like a Claude API key. They start with sk-ant-.");
+    if (problem) return send(res, 400, setupPage(problem));
+    store('password', hashPassword(form.password));
+    store('anthropic_key', key);
+    applyKey();
+    return redirect(res, '/', signedIn(req));
+  }
+  if (pathname === '/setup') return redirect(res, '/');
+
   // Printable ASCII only: browsers drop tabs from addresses, turning "/<tab>/host" into "//host".
   const next = (value) => (/^\/(?!\/)[!-\[\]-~]*$/.test(value || '') ? value : '/');
   if (pathname === '/login') {
     if (req.method !== 'POST') return send(res, 200, loginPage(false, next(url.searchParams.get('next'))));
     if (blocked(ip)) return send(res, 429, messagePage('Slow down', 'Too many failed attempts. Wait 15 minutes.'));
     const form = await readBody(req);
-    if (!same(form.password, PASSWORD)) {
+    if (!checkPassword(form.password)) {
       fail(ip);
       return send(res, 401, loginPage(true, next(form.next)));
     }
-    const secure = isHttps(req) ? '; Secure' : '';
-    return redirect(res, next(form.next), {
-      'Set-Cookie': `session=${SESSION}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${secure}`,
-    });
+    return redirect(res, next(form.next), signedIn(req));
   }
 
   // SameSite=Lax keeps this cookie off cross-site POSTs, which covers CSRF.
   const cookie = req.headers.cookie?.match(/(?:^|;\s*)session=([a-f0-9]+)/)?.[1];
-  if (!cookie || !same(cookie, SESSION)) return redirect(res, `/login?next=${encodeURIComponent(req.url)}`);
+  if (!cookie || !same(cookie, session())) return redirect(res, `/login?next=${encodeURIComponent(req.url)}`);
 
   if (req.method === 'GET') {
     if (pathname === '/') return send(res, 200, list(req, url.searchParams));
@@ -673,6 +744,28 @@ async function handle(req, res) {
     return redirect(res, '/highlights');
   }
 
+  if (req.method === 'POST' && pathname === '/password') {
+    if (blocked(ip)) return send(res, 429, messagePage('Slow down', 'Too many failed attempts. Wait 15 minutes.'));
+    const form = await readBody(req);
+    if (!checkPassword(form.current)) {
+      fail(ip);
+      return send(res, 400, await settings(req, undefined, undefined, 'Your current password was wrong, so nothing changed.'));
+    }
+    const problem = passwordProblem(form.password, form.confirm);
+    if (problem) return send(res, 400, await settings(req, undefined, undefined, problem));
+    store('password', hashPassword(form.password));
+    return redirect(res, '/settings?saved=password#account', signedIn(req));
+  }
+  if (req.method === 'POST' && pathname === '/apikey') {
+    const form = await readBody(req);
+    const key = form.remove ? '' : String(form.key ?? '').trim();
+    if (!form.remove && !validKey(key)) {
+      return send(res, 400, await settings(req, undefined, undefined, "That doesn't look like a Claude API key. They start with sk-ant-."));
+    }
+    store('anthropic_key', key);
+    applyKey();
+    return redirect(res, `/settings?saved=${key ? 'key' : 'key-removed'}#account`);
+  }
   if (req.method === 'POST' && pathname === '/tokens') {
     const name = String((await readBody(req)).name ?? '').trim().slice(0, 60) || 'Unnamed';
     // Shown on this one page only: just its hash is kept.
@@ -807,7 +900,10 @@ const onRequest = (req, res) => {
   });
 };
 const server = http.createServer(onRequest);
-server.listen(PORT, () => console.log(`Shelf is listening on port ${server.address().port}`));
+server.listen(PORT, () => {
+  console.log(`Shelf is listening on port ${server.address().port}`);
+  if (needsSetup()) console.log(`Open Shelf in a browser to set it up. Setup code: ${SETUP_CODE}`);
+});
 // HTTPS as well, once a certificate is in the data folder.
 if (CERT) {
   const secureServer = https.createServer({ cert: CERT.cert, key: CERT.key }, onRequest);

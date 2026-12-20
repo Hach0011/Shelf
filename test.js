@@ -94,6 +94,50 @@ test('serves HTTPS once a certificate is in the data folder', { skip: noOpenssl 
   assert.equal(res.headers['strict-transport-security'], 'max-age=31536000');
 });
 
+test('first run: set up in the app, then change the password and key', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'rl-setup-'));
+  const { APP_PASSWORD, ANTHROPIC_API_KEY, ...env } = process.env;
+  const app = spawn(process.execPath, ['server.js'], {
+    cwd: import.meta.dirname, env: { ...env, PORT: '0', DATA_DIR: dir, UPDATE_DIR: dir, GITHUB_REPO: '' },
+  });
+  t.after(async () => {
+    app.kill();
+    await once(app, 'exit');
+    await rm(dir, { recursive: true, force: true });
+  });
+  let log = '';
+  while (!/Setup code: \w+/.test(log)) log += (await once(app.stdout, 'data'))[0];
+  const base = `http://127.0.0.1:${log.match(/port (\d+)/)[1]}`;
+  const code = log.match(/Setup code: (\w+)/)[1];
+  const go = (url, form, cookie = '') => fetch(base + url, {
+    redirect: 'manual', headers: { cookie }, ...(form && { method: 'POST', body: new URLSearchParams(form) }),
+  });
+  const cookieOf = (res) => res.headers.get('set-cookie')?.match(/session=\w+/)[0];
+
+  assert.equal((await go('/')).headers.get('location'), '/setup', 'nothing works until it is set up');
+  const setup = { code, password: 'first-pass', confirm: 'first-pass', key: 'sk-ant-test-0123456789abcdefghij' };
+  assert.equal((await go('/setup', { ...setup, code: 'nope' })).status, 401);
+  assert.equal((await go('/setup', { ...setup, confirm: 'other-pass' })).status, 400);
+  assert.equal((await go('/setup', { ...setup, key: 'not-a-key' })).status, 400);
+  const done = await go('/setup', setup);
+  assert.equal(done.headers.get('location'), '/');
+  let cookie = cookieOf(done);
+  assert.equal((await go('/setup')).headers.get('location'), '/', 'setup only runs once');
+  assert.match(await (await go('/settings', null, cookie)).text(), /Saved here, ending in ghij/);
+
+  assert.equal((await go('/password', { current: 'wrong-pass', password: 'second-pass', confirm: 'second-pass' }, cookie)).status, 400);
+  const changed = await go('/password', { current: 'first-pass', password: 'second-pass', confirm: 'second-pass' }, cookie);
+  assert.equal(changed.headers.get('location'), '/settings?saved=password#account');
+  assert.match((await go('/settings', null, cookie)).headers.get('location'), /^\/login/, 'the old session is signed out');
+  assert.equal((await go('/login', { password: 'first-pass' })).status, 401);
+  cookie = cookieOf(await go('/login', { password: 'second-pass' }));
+  assert.match(await (await go('/settings?saved=password', null, cookie)).text(), /Password changed/);
+
+  assert.equal((await go('/apikey', { key: 'bad' }, cookie)).status, 400);
+  assert.equal((await go('/apikey', { remove: '1' }, cookie)).headers.get('location'), '/settings?saved=key-removed#account');
+  assert.match(await (await go('/settings', null, cookie)).text(), /Not set, so summaries/);
+});
+
 // Replies to any Messages request with the given text, streamed the way the API does it.
 function fakeClaude(reply, seen) {
   return http.createServer((req, res) => {

@@ -14,18 +14,25 @@ A vibe coded, self-hosted read-it-later app that runs in one container.
 
 ## Start it
 
-1. Copy `.env.example` to `.env`, then set `APP_PASSWORD` and `ANTHROPIC_API_KEY`
-   (create a key at <https://platform.claude.com>).
-2. On a Linux server, run `mkdir updates` so the folder belongs to you and not to Docker.
-3. Run:
+1. On a Linux server, run `mkdir updates` so the folder belongs to you and not to Docker.
+2. Run:
 
    ```sh
    docker compose up -d --build
    ```
 
-4. Open <http://localhost> and sign in. To update from the web app, see [Updating](#updating).
+3. Open <http://localhost>. Shelf asks for a setup code, which is in its log:
 
-`.env` holds your API key. If this folder syncs to a cloud service, the key syncs with it.
+   ```sh
+   docker compose logs readlater
+   ```
+
+   Then choose a password and, if you like, add your Claude API key (create one at
+   <https://platform.claude.com>). You can change both later in **Settings > Account**.
+
+The code stops a stranger on your network from setting Shelf up before you do. The password is stored only as
+a hash; the API key is stored in the database, so keep backups private. To update from the web app, see
+[Updating](#updating).
 
 ## Browser extension (Chrome, Edge, Brave and other Chromium browsers)
 
@@ -132,10 +139,13 @@ English unless you set `WHISPER_LANGUAGE`.
 
 ## Settings
 
+All optional. Put them in a `.env` file next to `compose.yaml`.
+
 | Variable | Default | Purpose |
 |---|---|---|
-| `APP_PASSWORD` | required | Sign-in password (8+ characters, plain ASCII) |
-| `ANTHROPIC_API_KEY` | | Turns on summaries and video analysis |
+| `APP_PASSWORD` | | Sign-in password (8+ characters), instead of setting one in the app |
+| `ANTHROPIC_API_KEY` | | Claude API key, instead of adding one in the app |
+| `GITHUB_REPO` | `LiamHammersley/Shelf` | Where to check for new releases. Set it empty to stop |
 | `TRUST_PROXY` | | `1` counts failed sign-ins per visitor behind a proxy. See below |
 | `ANTHROPIC_MODEL` | `claude-opus-5-5` | `claude-sonnet-5-5` costs about half as much |
 | `WHISPER_MODEL` | `Xenova/whisper-base` | `Xenova/whisper-small` is more accurate and slower |
@@ -147,7 +157,7 @@ caption and transcript, are sent to Anthropic when you use them.
 
 ## Updating
 
-The app checks your GitHub repository (`GITHUB_REPO` in `.env`) for a new release every 6 hours, or when you
+The app checks the GitHub repository in `GITHUB_REPO` for a new release every 6 hours, or when you
 click **Check now** in **Settings > Storage & server**, and shows a banner when there is one. Clicking **Install**
 has the server download that release, build it, back up the database to `before-update.db` in the data volume,
 and go back to the previous version if the new one doesn't start. The build log is `updates/build.log`.
