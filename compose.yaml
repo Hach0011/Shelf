@@ -1,0 +1,18 @@
+services:
+  readlater:
+    build: .
+    image: read-later
+    restart: unless-stopped
+    ports:
+      # Once a certificate is installed, plain HTTP only sends visitors on to HTTPS. See the README.
+      - "80:8080"
+      - "443:8443"
+    env_file: .env
+    volumes:
+      - data:/data
+      # Releases uploaded in the web app wait here for update.sh.
+      - ./updates:/updates
+
+# A named volume, so the database stays out of synced folders.
+volumes:
+  data:

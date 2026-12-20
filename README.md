@@ -1,2 +1,205 @@
 # Shelf
-A vibe coded Read It Later App
+
+A vibe coded, self-hosted read-it-later app that runs in one container.
+
+- Save pages with a Chromium extension, by pasting a link, or by sharing from your phone
+- Clean reader view with focus mode, text size, serif or sans, and light, sepia or dark themes
+- Works on phones and can be added to the home screen
+- Claude summaries, only when you ask
+- Instagram videos: what they're about, the transcript and any links mentioned
+- Tags, favourites, archive, search and sorting
+- Highlights and notes, reading progress, and Markdown or JSON export
+- Thumbnails, and archive, delete or summarise one item or many from the list
+- Import from Raindrop.io, download the extension, and install new releases from GitHub in the web app
+
+## Start it
+
+1. Copy `.env.example` to `.env`, then set `APP_PASSWORD` and `ANTHROPIC_API_KEY`
+   (create a key at <https://platform.claude.com>).
+2. On a Linux server, run `mkdir updates` so the folder belongs to you and not to Docker.
+3. Run:
+
+   ```sh
+   docker compose up -d --build
+   ```
+
+4. Open <http://localhost> and sign in. To update from the web app, see [Updating](#updating).
+
+`.env` holds your API key. If this folder syncs to a cloud service, the key syncs with it.
+
+## Browser extension (Chrome, Edge, Brave and other Chromium browsers)
+
+Open **Settings** in the web app to download it, along with these steps. Browsers don't let a website
+install an extension for you.
+
+1. Extract the zip somewhere you'll keep it (or use the `extension` folder from this project).
+2. Open `chrome://extensions` and turn on **Developer mode**.
+3. Choose **Load unpacked** and pick the `extension` folder.
+4. In the web app, open **Settings > Access tokens** and create one.
+5. Open the extension's **Options**, enter your `https://` address and the token, then **Connect**.
+
+Click the icon (or press Alt+Shift+S) to save the current page. It sends the page as you see it,
+so articles behind a login still save. Right-click any link to save it without opening it.
+
+The extension never holds your password. Its token can only save links, is stored on the server as a hash,
+and can be revoked in Settings. It only connects over HTTPS (or to `localhost`), and it removes form fields
+and scripts from a page before sending it. After updating from an older copy, click reload on
+`chrome://extensions`, which also deletes the password it had stored.
+
+## On your phone
+
+Open the server's address on your phone. The layout adapts, and **Add to Home Screen** gives you an app icon.
+
+To share links straight into it you have two options:
+
+- **Android:** install it from an **HTTPS** address, and "Shelf" appears in the share sheet.
+- **iPhone:** make a Shortcut that shows in the share sheet, accepts URLs, and runs **Get Contents of URL**:
+  - URL: `https://your-server/api/save`
+  - Method: `POST`
+  - Header: `Authorization` = `Bearer your-access-token` (from **Settings > Access tokens**)
+  - JSON body: `url` = Shortcut Input
+
+For HTTPS, put it behind a reverse proxy, or use Tailscale (`tailscale serve --bg 8080`), which also lets you
+reach it away from home without opening a port. Don't expose it to the internet over plain HTTP.
+
+Ten wrong passwords lock an address out for 15 minutes. Behind a proxy every visitor shares the proxy's
+address, so set `TRUST_PROXY=1` to count each one separately. Only do that if the proxy is the sole way in:
+make both ports in `compose.yaml` start with `127.0.0.1:`, or anyone reaching it directly can fake their address.
+
+## HTTPS
+
+With a certificate installed, the app also serves HTTPS on port 443. Point a name the certificate covers at
+the server, then run these on the server, in the app's folder. Join your certificate and the CA bundle:
+
+```sh
+awk 1 your-certificate.crt your-bundle.ca-bundle > fullchain.pem
+```
+
+```sh
+docker compose exec -T readlater sh -c 'umask 077; mkdir -p /data/certs; cat > /data/certs/fullchain.pem' < fullchain.pem
+```
+
+```sh
+docker compose exec -T readlater sh -c 'umask 077; cat > /data/certs/key.pem' < your-private-key
+```
+
+```sh
+docker compose restart
+```
+
+Do the same again when you renew the certificate. Delete any copy of the private key you left on the server.
+Once a certificate is installed, plain HTTP (port 80) only sends visitors on to HTTPS, and browsers are told to
+use HTTPS for this name from then on. **Settings** shows when the certificate expires, and a warning appears in
+the sidebar in its last 30 days.
+
+## Importing bookmarks
+
+Under **Settings > Import & export**, upload a CSV exported from Raindrop.io. Titles, dates, tags, folders (as tags),
+favourites, notes and highlights come across; cover images don't. Links you've already saved are left alone.
+
+Article text is then fetched one page at a time. A page that can't be read keeps its imported excerpt and
+gets a **Fetch article** button. Instagram videos are not analysed on import, so importing costs nothing:
+open one and choose **Analyse with Claude**.
+
+## Instagram videos
+
+Save an Instagram reel or post link and it is analysed automatically, one at a time. The server downloads
+the video, takes up to 20 still frames, transcribes the audio locally with Whisper, and sends the frames,
+transcript and caption to Claude. The first video is slower because the speech model is downloaded.
+
+**Instagram often refuses anonymous downloads.** If you see a "login required" or "rate-limit" error,
+export your Instagram cookies in Netscape `cookies.txt` format to your Downloads folder and copy the file in:
+
+```sh
+docker compose cp "$HOME/Downloads/cookies.txt" readlater:/data/cookies.txt
+```
+
+Then delete the downloaded file. Those cookies give full access to that account, so keep them out of this
+folder and any other synced one. Instagram may also restrict accounts that download automatically, so a
+spare account is safer than your main one.
+
+If downloads stop working, update the downloader. yt-dlp is pinned to one release and checked before use. In
+the `Dockerfile`, change the release in its address to the newest one from
+<https://github.com/yt-dlp/yt-dlp/releases>, and the checksum to the `yt-dlp` line of that release's
+`SHA2-256SUMS` file. Then rebuild:
+
+```sh
+docker compose up -d --build
+```
+
+Limits: photo-only posts aren't supported, a "link in bio" can't be followed, and speech is assumed to be
+English unless you set `WHISPER_LANGUAGE`.
+
+## Settings
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `APP_PASSWORD` | required | Sign-in password (8+ characters, plain ASCII) |
+| `ANTHROPIC_API_KEY` | | Turns on summaries and video analysis |
+| `TRUST_PROXY` | | `1` counts failed sign-ins per visitor behind a proxy. See below |
+| `ANTHROPIC_MODEL` | `claude-opus-5-5` | `claude-sonnet-5-5` costs about half as much |
+| `WHISPER_MODEL` | `Xenova/whisper-base` | `Xenova/whisper-small` is more accurate and slower |
+| `WHISPER_LANGUAGE` | `english` | Language spoken in videos |
+| `VIDEO_MAX_FRAMES` | `20` | Fewer frames cost less but may miss on-screen text |
+
+Summaries and video analysis are billed to your API account. Article text, or a video's frames,
+caption and transcript, are sent to Anthropic when you use them.
+
+## Updating
+
+The app checks your GitHub repository (`GITHUB_REPO` in `.env`) for a new release every 6 hours, or when you
+click **Check now** in **Settings > Storage & server**, and shows a banner when there is one. Clicking **Install**
+has the server download that release, build it, back up the database to `before-update.db` in the data volume,
+and go back to the previous version if the new one doesn't start. The build log is `updates/build.log`.
+
+Turn this on once, as the user who runs Docker (user ID 1000):
+
+```sh
+bash install-updater.sh
+```
+
+That adds a cron job that runs `update.sh` every minute. It does nothing until you click **Install**.
+
+To publish a release, set the new version in `package.json`, commit and push, then create a release on GitHub
+whose tag is that version with a `v` in front, such as `v1.6.0`. Its description is shown as what's new. A
+release whose `package.json` doesn't match its tag is refused.
+
+Anyone who can push to that repository, or sign in to your GitHub account, could run code on your server through
+a release, so turn on two-factor sign-in for GitHub. To turn updating off, run `crontab -e` and delete the
+`update.sh` line.
+
+## Backup
+## Backup
+
+The app copies the database once a day into `backups` in the data volume and keeps the newest 7. Those are on
+the same disk as the app, so also keep a copy elsewhere: **Settings > Download backup** saves the database. To
+restore one, stop the app and copy it over `/data/readlater.db`, then start it again.
+
+For pictures and Instagram cookies too, copy the whole volume.
+
+Everything lives in the `data` volume, including any Instagram cookies, so put the copy somewhere private
+that doesn't sync. Stop the app so the database is complete, then copy it out:
+
+```sh
+docker compose stop
+```
+
+```sh
+docker compose cp readlater:/data "$HOME/readlater-backup"
+```
+
+```sh
+docker compose start
+```
+
+## Development
+
+Needs Node 24. Tests use a stand-in for the Claude API, so they cost nothing.
+
+```sh
+npm ci
+```
+
+```sh
+npm test
+```

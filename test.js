@@ -1,0 +1,347 @@
+// End-to-end check against a fake Claude API, so it costs nothing to run: npm test
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import https from 'node:https';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { extract } from './lib/extract.js';
+import { parseExport } from './lib/import.js';
+import { isInstagram } from './lib/video.js';
+import { html } from './lib/views.js';
+
+const paragraph = 'Reading later is a fine habit, and this sentence has enough words to count. '.repeat(12);
+const page = `<html><head><title>Test article</title></head><body>
+  <nav>Home About Adverts</nav>
+  <article><h1>Test article</h1>
+    <p>${paragraph}</p>
+    <p><a href="/next">Next part</a> <a href="javascript:alert(1)">bad</a></p>
+    <img src="/pic.jpg" onerror="alert(2)"><script>alert(3)</script><iframe src="https://ads.example"></iframe>
+    <p style="position:fixed">${paragraph}</p>
+  </article></body></html>`;
+
+test('extract keeps the article and drops anything executable', () => {
+  const out = extract(page, 'https://example.com/post');
+  assert.equal(out.title, 'Test article');
+  assert.match(out.content, /href="https:\/\/example\.com\/next"/);
+  assert.match(out.content, /src="https:\/\/example\.com\/pic\.jpg"/);
+  assert.doesNotMatch(out.content, /javascript:|onerror|<script|<iframe|style=|Adverts/);
+});
+
+test('templates escape values', () => {
+  assert.equal(String(html`<p title="${'"><script>'}">${['<', html`<b>${'&'}</b>`]}</p>`),
+    '<p title="&quot;&gt;&lt;script&gt;">&lt;<b>&amp;</b></p>');
+});
+
+test('only Instagram posts count as video links', () => {
+  assert.ok(isInstagram('https://www.instagram.com/reel/abc123/'));
+  assert.ok(isInstagram('https://instagram.com/someone/p/abc123/'));
+  assert.ok(!isInstagram('https://www.instagram.com/someone/'));
+  assert.ok(!isInstagram('https://instagram.com.evil.example/reel/abc/'));
+});
+
+const HEADER = 'id,title,note,excerpt,url,folder,tags,created,cover,highlights,favorite';
+
+test('a bookmark export keeps quoted commas, quotes and line breaks', () => {
+  const [row, second] = parseExport(`\uFEFF${HEADER}\r\n`
+    + '1,"A, ""quoted"" title",mine,"line one\r\n\r\nline two",https://example.com/a,Recipes,"x, y",2026-01-02T03:04:05Z,,marked,true\r\n'
+    + '2,Plain,,,https://example.com/b,Unsorted,,,,,false\r\n');
+  assert.equal(row.title, 'A, "quoted" title');
+  assert.equal(row.excerpt, 'line one\n\nline two');
+  assert.equal(row.note, 'mine\n\nmarked');
+  assert.equal(row.tags, 'Recipes,x, y');
+  assert.ok(row.favourite);
+  assert.equal(second.tags, ',');
+  assert.throws(() => parseExport('a,b\n1,2'), /url/);
+});
+
+const noOpenssl = (() => {
+  try { execFileSync('openssl', ['version']); return false; } catch { return 'openssl not found'; }
+})();
+
+test('serves HTTPS once a certificate is in the data folder', { skip: noOpenssl }, async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'rl-tls-'));
+  mkdirSync(path.join(dir, 'certs'));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+    '-keyout', path.join(dir, 'certs', 'key.pem'), '-out', path.join(dir, 'certs', 'fullchain.pem')], { stdio: 'ignore' });
+  const app = spawn(process.execPath, ['server.js'], {
+    cwd: import.meta.dirname,
+    env: { ...process.env, PORT: '0', HTTPS_PORT: '0', DATA_DIR: dir, UPDATE_DIR: dir, APP_PASSWORD: 'correct-horse' },
+  });
+  t.after(async () => {
+    app.kill();
+    await once(app, 'exit');
+    await rm(dir, { recursive: true, force: true });
+  });
+  let log = '';
+  while (!/HTTPS is on \(\d+\)/.test(log)) log += (await once(app.stdout, 'data'))[0];
+  const plain = `http://127.0.0.1:${log.match(/port (\d+)/)[1]}`;
+  assert.equal((await fetch(`${plain}/health`)).status, 200, 'health checks still work over plain HTTP');
+  const moved = await fetch(`${plain}/login?next=%2F`, { redirect: 'manual' });
+  assert.equal(moved.headers.get('location'), 'https://127.0.0.1/login?next=%2F', 'everything else goes to HTTPS');
+  const req = https.request({
+    host: '127.0.0.1', port: log.match(/HTTPS is on \((\d+)\)/)[1], path: '/login', method: 'POST',
+    rejectUnauthorized: false, headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+  });
+  req.end('password=correct-horse');
+  const [res] = await once(req, 'response');
+  res.resume();
+  assert.match(res.headers['set-cookie'][0], /; Secure/);
+  assert.equal(res.headers['strict-transport-security'], 'max-age=31536000');
+});
+
+// Replies to any Messages request with the given text, streamed the way the API does it.
+function fakeClaude(reply, seen) {
+  return http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      seen.push({ headers: req.headers, body: JSON.parse(body) });
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const event = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+      event('message_start', {
+        message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } },
+      });
+      event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+      event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: reply } });
+      event('content_block_stop', { index: 0 });
+      event('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } });
+      event('message_stop', {});
+      res.end();
+    });
+  });
+}
+
+test('server: sign in, save, read, summarise, organise, delete', async (t) => {
+  const seen = [];
+  const claude = fakeClaude('A short summary.\n• <b>point</b>', seen).listen(0);
+  await once(claude, 'listening');
+  const dir = await mkdtemp(path.join(tmpdir(), 'rl-test-'));
+  mkdirSync(path.join(dir, 'backups'));
+  for (let day = 1; day <= 8; day++) await writeFile(path.join(dir, 'backups', `shelf-2020-01-0${day}.db`), '');
+  // A stand-in for GitHub, where v99.0.0 is the latest release.
+  const github = http.createServer((req, res) => {
+    const found = req.url === '/repos/me/shelf/releases/latest';
+    res.writeHead(found ? 200 : 404, { 'Content-Type': 'application/json' })
+      .end(JSON.stringify(found ? { tag_name: 'v99.0.0', body: 'Lots <b>new</b>' } : {}));
+  }).listen(0);
+  await once(github, 'listening');
+  const app = spawn(process.execPath, ['server.js'], {
+    cwd: import.meta.dirname,
+    env: {
+      ...process.env, PORT: '0', DATA_DIR: dir, UPDATE_DIR: dir, APP_PASSWORD: 'correct-horse', TRUST_PROXY: '1',
+      GITHUB_REPO: 'me/shelf', GITHUB_API: `http://127.0.0.1:${github.address().port}`,
+      ANTHROPIC_API_KEY: 'test-key', ANTHROPIC_BASE_URL: `http://127.0.0.1:${claude.address().port}`,
+    },
+  });
+  t.after(async () => {
+    app.kill();
+    await once(app, 'exit');
+    claude.close();
+    github.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const [line] = await once(app.stdout, 'data');
+  const base = `http://127.0.0.1:${String(line).match(/port (\d+)/)[1]}`;
+
+  const call = (url, options = {}) => fetch(base + url, { redirect: 'manual', ...options });
+  const backups = readdirSync(path.join(dir, 'backups'));
+  assert.equal(backups.length, 7, 'seven backups are kept');
+  assert.ok(backups.includes(`shelf-${new Date().toISOString().slice(0, 10)}.db`) && !backups.includes('shelf-2020-01-02.db'));
+  let key;
+  const api = (body, token = key) => call('/api/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+
+  assert.equal((await call('/')).status, 303, 'signed-out visitors are sent to sign in');
+  const login = await call('/login', { method: 'POST', body: new URLSearchParams({ password: 'correct-horse', next: '//evil.example' }) });
+  assert.equal(login.headers.get('location'), '/', 'no open redirect');
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const newToken = (headers) => call('/tokens', { method: 'POST', headers, body: new URLSearchParams({ name: 'Test browser' }) });
+  assert.equal((await newToken({})).status, 303, 'only a signed-in browser can make a token');
+  key = (await (await newToken({ cookie })).text()).match(/data-copy="(shelf_[\w-]{43})"/)[1];
+  assert.equal((await call('/', { headers: { Authorization: `Bearer ${key}` } })).status, 303, 'a token cannot read anything');
+
+  assert.equal((await api({ url: 'https://example.com/post' }, 'wrong')).status, 401);
+  assert.equal((await api({ url: 'https://example.com/post' }, 'correct-horse')).status, 401, 'the password is not a token');
+  assert.equal((await api({ url: 'file:///etc/passwd' })).status, 400);
+
+  const saved = await (await api({ url: 'https://example.com/post?utm_source=x', html: page, tags: 'News, #Tech' })).json();
+  assert.equal(saved.state, 'ready');
+  assert.equal((await (await api({ url: 'https://example.com/post', html: page })).json()).id, saved.id, 'no duplicates');
+  const empty = await (await api({ url: 'https://example.com/post', html: '<html><body></body></html>' })).json();
+  assert.equal(empty.state, 'ready', 'a re-save with no text keeps the earlier copy');
+
+  const signIn = (password, next = '/', from = '10.0.0.1') => call('/login', {
+    method: 'POST', headers: { 'X-Forwarded-For': from }, body: new URLSearchParams({ password, next }),
+  });
+  for (const bad of ['/\t/evil.example', '/\\evil.example', 'https://evil.example']) {
+    assert.equal((await signIn('correct-horse', bad)).headers.get('location'), '/', `no open redirect: ${JSON.stringify(bad)}`);
+  }
+  assert.equal((await signIn('correct-horse', '/?view=all&q=a+b%20c')).headers.get('location'), '/?view=all&q=a+b%20c');
+  for (let i = 0; i < 10; i++) await signIn('nope', '/', 'spoofed, 10.0.0.2');
+  assert.equal((await signIn('correct-horse', '/', '10.0.0.2')).status, 429, 'the guesser is locked out');
+  assert.equal((await signIn('correct-horse', '/', '10.0.0.3')).status, 303, 'other visitors are not');
+  const get = async (url) => (await call(url, { headers: { cookie } })).text();
+  const post = (url, form = {}) => call(url, { method: 'POST', headers: { cookie }, body: new URLSearchParams(form) });
+
+  assert.match(await get('/'), /Test article/);
+  assert.match(await get('/?view=all&tag=tech'), /Test article/);
+  assert.match(await get('/?view=all&q=fine+habit'), /Test article/);
+  assert.match(await get('/?view=all&q=%25'), /Nothing here/, 'search wildcards are literal');
+  assert.match(await get('/save?text=Look+https%3A%2F%2Finstagram.com%2Freel%2Fx'), /value="https:\/\/instagram\.com\/reel\/x"/);
+
+  const item = `/items/${saved.id}`;
+  assert.equal((await post(`${item}/summarise`)).status, 303);
+  const reader = await get(item);
+  assert.match(reader, /A short summary/);
+  assert.match(reader, /&lt;b&gt;point/, 'model output is escaped');
+  assert.equal(seen[0].body.model, 'claude-opus-5-5');
+  assert.equal(seen[0].body.fallbacks, 'default');
+  assert.match(seen[0].body.messages[0].content, /fine habit/);
+
+  // reading progress and highlights
+  assert.equal((await post(`${item}/progress`, { progress: '40' })).status, 204);
+  assert.match(await get('/?view=progress'), /Test article[\s\S]*40% read/);
+  assert.equal((await post(`${item}/highlight`, { quote: ' ' })).status, 400);
+  assert.equal((await post(`${item}/highlight`, { quote: 'a fine <habit>', note: 'mine' })).status, 204);
+  assert.match(await get(item), /data-quote="a fine &lt;habit&gt;" data-note="mine"/);
+  assert.match(await get('/highlights'), /1 highlight and 1 note across 1 article/);
+  assert.match(await get('/?view=all&q=%3Chabit%3E'), /Test article/, 'search covers highlights');
+  assert.match(await get('/highlights.md'), /> a fine <habit>\n\nmine/);
+  assert.equal(JSON.parse(await get('/export.json'))[0].highlights[0].note, 'mine');
+  const mark = (await get('/highlights')).match(/\/highlights\/(\d+)\/delete/)[1];
+  await post(`/highlights/${mark}/note`, { note: 'changed' });
+  assert.match(await get('/highlights?notes=1'), /changed/);
+
+  const backup = await call('/backup', { headers: { cookie } });
+  assert.equal(Buffer.from(await backup.arrayBuffer()).toString('latin1', 0, 15), 'SQLite format 3');
+  for (const url of ['/settings', '/save', '/?sort=short', '/?sort=__proto__', '/?view=favourites']) {
+    assert.equal((await call(url, { headers: { cookie } })).status, 200, url);
+  }
+  for (const font of ['inter', 'serif', 'serif-italic']) {
+    assert.equal((await call(`/static/${font}.woff2`)).status, 200, font);
+  }
+  for (const url of ['/export.json', '/backup', '/highlights', '/settings']) {
+    assert.equal((await call(url)).status, 303, `${url} needs a sign-in`);
+  }
+
+  await post(`${item}/favourite`);
+  assert.equal((await post(`${item}/archive`, { stay: '1' })).headers.get('location'), item);
+  await post(`${item}/archive`);
+  await post(`${item}/archive`);
+  assert.doesNotMatch(await get('/'), /Test article/);
+  assert.match(await get('/?view=archive'), /Test article[\s\S]*class="iconbtn fav"/);
+  await post(`/highlights/${mark}/delete`);
+  assert.match(await get('/highlights'), /0 highlights/);
+  await post(`${item}/highlight`, { quote: 'goes with the article' });
+  await post(`${item}/delete`);
+  assert.match(await get('/?view=all'), /Nothing here/);
+  const later = await (await api({ url: 'https://example.com/other', html: page })).json();
+  assert.ok(later.id > saved.id, 'a deleted item never hands its id to the next one');
+  assert.match(await get('/highlights'), /0 highlights/, 'highlights go with the article');
+  await post(`/items/${later.id}/progress`, { progress: '100', archive: '1' });
+  assert.match(await get('/?view=archive'), new RegExp(`/items/${later.id}"`), 'finished articles can archive themselves');
+  await post('/bulk', { do: `favourite:${later.id}` });
+  assert.match(await get('/?view=favourites'), new RegExp(`/items/${later.id}"`));
+
+  const picture = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=640x360', '-frames:v', '1',
+    '-c:v', 'png', '-f', 'image2pipe', 'pipe:1']);
+  const site = http.createServer((req, res) => {
+    if (req.url === '/cover.png') return res.writeHead(200, { 'Content-Type': 'image/png' }).end(picture);
+    res.writeHead(req.url === '/gone' ? 404 : 200, { 'Content-Type': 'text/html' });
+    res.end(page);
+  }).listen(0);
+  await once(site, 'listening');
+  t.after(() => site.close());
+  const origin = `http://127.0.0.1:${site.address().port}`;
+  const csv = [
+    HEADER,
+    `1,My own title,,Short blurb,${origin}/imported,Recipes,,2025-03-04T00:00:00Z,${origin}/cover.png,,true`,
+    `2,Dead link,,Still worth keeping,${origin}/gone,Unsorted,,,,,false`,
+    '3,A reel,,"Caption line one\nline two",https://www.instagram.com/reel/abc123/,Unsorted,,,,,false',
+    '4,Not a link,,,javascript:alert(1),Unsorted,,,,,false',
+  ].join('\n');
+  const upload = async () => {
+    const form = new FormData();
+    form.set('file', new Blob([csv], { type: 'text/csv' }), 'export.csv');
+    return (await call('/import', { method: 'POST', headers: { cookie }, body: form })).text();
+  };
+  const claudeCalls = seen.length;
+  assert.match(await upload(), /Added 3\. Already saved: 0\. Skipped 1/);
+  assert.match(await upload(), /Added 0\. Already saved: 3\./);
+  const idOf = async (title) => (await get('/?view=all')).match(new RegExp(`href="(/items/\\d+)">(?:★ )?${title}<`))[1];
+  const good = await idOf('My own title');
+  for (let i = 0; i < 100 && !(await get(good)).includes('fine habit'); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.match(await get(good), /<h1>My own title<\/h1>[\s\S]*fine habit/);
+  assert.match(await get('/?view=all&tag=recipes'), /4 Mar.{0,6} 2025/);
+  const dead = await get(await idOf('Dead link'));
+  assert.match(dead, /Still worth keeping[\s\S]*Fetch article/);
+  assert.doesNotMatch(dead, /class="error"/);
+  const reel = await get(await idOf('A reel'));
+  assert.match(reel, /Caption line one\nline two[\s\S]*Analyse with Claude/);
+  assert.equal(seen.length, claudeCalls, 'importing never calls Claude');
+
+  await post(`${good}/tags`, { tags: 'recipes', add: 'news' });
+  assert.match(await get('/'), /class="tagbar"[\s\S]*<\/span>news<\/a>[\s\S]*<\/span>recipes<\/a>/);
+  assert.match(await get(good), /value="recipes, news"/);
+  assert.match(await get(await idOf('Dead link')), /name="add" value="news"/);
+
+  const until = async (url, pattern) => {
+    for (let i = 0; i < 100 && !pattern.test(await get(url)); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.match(await get(url), pattern);
+  };
+  const thumb = good.replace('items', 'thumb');
+  await until('/?view=all', new RegExp(`<img src="${thumb}"`));
+  const served = await call(thumb, { headers: { cookie } });
+  assert.equal(served.headers.get('content-type'), 'image/jpeg');
+  assert.equal((await call(thumb)).status, 303, 'pictures need a sign-in');
+
+  const id = (path) => path.split('/').pop();
+  const dead2 = await idOf('Dead link');
+  const bulkPost = (form) => post('/bulk', { back: '/?view=all', ...form });
+  const before = seen.length;
+  const ticked = { do: 'summarise', [`sel-${id(good)}`]: 'on', [`sel-${id(dead2)}`]: 'on' };
+  assert.equal((await bulkPost(ticked)).headers.get('location'), '/?view=all');
+  await until('/?view=all', /Summary failed: The article text could not be fetched/);
+  await until(good, /A short summary/);
+  await bulkPost(ticked);
+  assert.equal(seen.length, before + 1, 'one call: failed items never reach Claude, done ones are not repeated');
+
+  await bulkPost({ do: `archive:${id(good)}`, [`sel-${id(dead2)}`]: 'on' });
+  assert.match(await get('/?view=archive'), /My own title/);
+  assert.doesNotMatch(await get('/?view=archive'), /Dead link/, 'a row button acts on that row only');
+  await bulkPost({ do: 'unarchive', [`sel-${id(good)}`]: 'on' });
+  assert.doesNotMatch(await get('/?view=archive'), /My own title/);
+  await bulkPost({ do: 'delete', [`sel-${id(good)}`]: 'on', [`sel-${id(dead2)}`]: 'on' });
+  assert.doesNotMatch(await get('/?view=all'), /My own title|Dead link/);
+  assert.equal((await call(thumb, { headers: { cookie } })).status, 404, 'the picture goes with the item');
+  await upload(); // put them back for the checks below
+
+  assert.equal((await post('/update/check', { back: '/update' })).headers.get('location'), '/update');
+  assert.match(await get('/'), /Shelf v99\.0\.0 is available/, 'a banner shows on every page');
+  assert.match(await get('/settings'), /v99\.0\.0 is available\. Checked just now/);
+  assert.match(await get('/update'), /Lots &lt;b&gt;new&lt;\/b&gt;[\s\S]*set up on this server yet/, 'release notes are shown as text');
+  assert.equal((await post('/update')).status, 409, 'nothing is accepted without an updater');
+  await writeFile(path.join(dir, 'alive'), '');
+  assert.equal((await post('/update')).status, 303);
+  assert.equal(await readFile(path.join(dir, 'install-request'), 'utf8'), 'v99.0.0\n', 'only the release tag is handed over');
+  assert.match(await get('/update'), /Installing v99\.0\.0\. Waiting for the updater/);
+  assert.equal((await post('/update')).status, 409, 'one update at a time');
+  const elsewhere = { cookie, 'Sec-Fetch-Site': 'same-site', Origin: 'https://other.example' };
+  assert.equal((await call('/add', { method: 'POST', headers: elsewhere, body: new URLSearchParams({ url: 'https://example.com/x' }) })).status, 403,
+    'a form on another site cannot post here');
+  assert.equal((await call('/bulk', { method: 'POST', headers: { cookie, 'Sec-Fetch-Site': 'same-origin' }, body: new URLSearchParams({ do: '' }) })).status, 303, 'its own pages still can');
+  const listed = await get('/settings');
+  assert.match(listed, /Test browser[\s\S]*last used/);
+  assert.doesNotMatch(listed, new RegExp(key), 'a token is only shown when it is made');
+  await post(listed.match(/\/tokens\/\d+\/delete/)[0]);
+  assert.equal((await api({ url: 'https://example.com/post' })).status, 401, 'a revoked token stops working');
+  assert.match((await post('/logout')).headers.get('set-cookie'), /Max-Age=0/);
+});

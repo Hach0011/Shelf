@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<title>Shelf options</title>
+<style>
+  body { max-width: 28rem; margin: 2rem auto; padding: 0 1rem; font: 15px/1.5 system-ui, sans-serif; }
+  label { display: block; margin-top: 1rem; }
+  input, button { box-sizing: border-box; width: 100%; font: inherit; padding: .5rem; }
+  button { margin-top: 1rem; }
+  small { display: block; margin-top: .25rem; color: #666; }
+</style>
+</head>
+<body>
+  <h1>Shelf options</h1>
+  <form id="form">
+    <label for="server">Server address</label>
+    <input id="server" type="url" placeholder="https://shelf.example.com" required>
+    <label for="key">Access token</label>
+    <input id="key" type="password" autocomplete="off" spellcheck="false" required>
+    <small>Create one in Shelf under Settings &gt; Access tokens. It can only save links. Don't enter your password.</small>
+    <button>Connect</button>
+    <button type="button" id="disconnect">Disconnect</button>
+  </form>
+  <p id="status" role="status"></p>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+node_modules/
+data/
+updates/
+*.zip
+.env
