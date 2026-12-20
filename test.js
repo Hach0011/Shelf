@@ -106,17 +106,15 @@ test('accounts: set up, invite someone, keep reading lists apart', async (t) => 
     await rm(dir, { recursive: true, force: true });
   });
   let log = '';
-  while (!/Setup code: \w+/.test(log)) log += (await once(app.stdout, 'data'))[0];
+  while (!/set it up/.test(log)) log += (await once(app.stdout, 'data'))[0];
   const base = `http://127.0.0.1:${log.match(/port (\d+)/)[1]}`;
-  const code = log.match(/Setup code: (\w+)/)[1];
   const go = (url, form, cookie = '') => fetch(base + url, {
     redirect: 'manual', headers: { cookie }, ...(form && { method: 'POST', body: new URLSearchParams(form) }),
   });
   const cookieOf = (res) => res.headers.get('set-cookie')?.match(/session=\w+/)[0];
 
   assert.equal((await go('/')).headers.get('location'), '/setup', 'nothing works until it is set up');
-  const setup = { code, name: 'owner', password: 'first-pass', confirm: 'first-pass', key: 'sk-ant-test-0123456789abcdefghij' };
-  assert.equal((await go('/setup', { ...setup, code: 'nope' })).status, 401);
+  const setup = { name: 'owner', password: 'first-pass', confirm: 'first-pass', key: 'sk-ant-test-0123456789abcdefghij' };
   assert.equal((await go('/setup', { ...setup, confirm: 'other-pass' })).status, 400);
   assert.equal((await go('/setup', { ...setup, key: 'not-a-key' })).status, 400);
   assert.equal((await go('/setup', { ...setup, name: 'no spaces' })).status, 400);

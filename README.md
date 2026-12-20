@@ -22,16 +22,11 @@ A vibe coded, self-hosted read-it-later app that runs in one container.
    docker compose up -d --build
    ```
 
-3. Open <http://localhost>. Shelf asks for a setup code, which is in its log:
-
-   ```sh
-   docker compose logs readlater
-   ```
-
-   Then create the admin account: a username, a password and, if you like, your Claude API key (create one at
+3. Open <http://localhost> and create the admin account: a username, a password and, if you like, your Claude API key (create one at
    <https://platform.claude.com>). You can change the password and key later in **Settings > Account**.
 
-The code stops a stranger on your network from setting Shelf up before you do. Passwords are stored only as
+Whoever opens a new install first becomes its admin, so set it up before anyone else can reach it, for example
+before opening it to the internet. Passwords are stored only as
 hashes; API keys are stored in the database, so keep backups private. To update from the web app, see
 [Updating](#updating).
 

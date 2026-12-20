@@ -593,7 +593,6 @@ setInterval(dailyBackup, 60 * 60_000).unref();
 
 // ---- HTTP ----
 const digest = (v) => crypto.createHash('sha256').update(String(v)).digest();
-const same = (a, b) => crypto.timingSafeEqual(digest(a), digest(b));
 const tokenHash = (key) => digest(key).toString('hex');
 
 const setting = (name) => db.prepare('SELECT value FROM settings WHERE name = ?').get(name)?.value ?? '';
@@ -647,8 +646,6 @@ function startSession(req, userId) {
   db.prepare('INSERT INTO sessions (hash, user_id, created_at) VALUES (?, ?, ?)').run(tokenHash(token), userId, new Date().toISOString());
   return { 'Set-Cookie': `session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${isHttps(req) ? '; Secure' : ''}` };
 }
-// Setup needs this code from the server's log, so a stranger can't claim a new install before you do.
-const SETUP_CODE = crypto.randomBytes(6).toString('hex');
 
 const failures = new Map(); // ip -> { count, until }
 const blocked = (ip) => failures.get(ip)?.count >= 10 && failures.get(ip).until > Date.now();
@@ -758,16 +755,11 @@ async function handle(req, res) {
   }
 
   const slowDown = () => send(res, 429, messagePage('Slow down', 'Too many failed attempts. Wait 15 minutes.'));
-  // The first account is the admin, made here.
+  // The first account is the admin, made here by whoever opens Shelf first.
   if (needsSetup()) {
     if (pathname !== '/setup') return redirect(res, '/setup');
     if (req.method !== 'POST') return send(res, 200, setupPage());
-    if (blocked(ip)) return slowDown();
     const form = await readBody(req);
-    if (!same(String(form.code ?? '').trim().toLowerCase(), SETUP_CODE)) {
-      fail(ip);
-      return send(res, 401, setupPage("That setup code isn't right. Check the server's log for the current one."));
-    }
     const problem = accountProblem(form);
     if (problem) return send(res, 400, setupPage(problem));
     return redirect(res, '/', startSession(req, newAccount(form, true)));
@@ -1076,7 +1068,7 @@ const onRequest = (req, res) => {
 const server = http.createServer(onRequest);
 server.listen(PORT, () => {
   console.log(`Shelf is listening on port ${server.address().port}`);
-  if (needsSetup()) console.log(`Open Shelf in a browser to set it up. Setup code: ${SETUP_CODE}`);
+  if (needsSetup()) console.log('Open Shelf in a browser to set it up.');
 });
 // HTTPS as well, once a certificate is in the data folder.
 if (CERT) {
