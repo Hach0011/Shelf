@@ -10,6 +10,14 @@ fail() { status "Update failed: $1"; finished=1; exit 1; }
 cleanup() {
   [ "$finished" = 1 ] || status "Update failed unexpectedly. See updates/build.log on the server."
   rm -rf "$stage" updates/working
+  prune
+}
+# Every release builds about 1 GB of new layers, which fills a small disk. This removes images nothing is
+# tagged with (the running and previous versions are tagged) and trims the build cache to 2 GB.
+prune() {
+  docker image prune -f > /dev/null 2>&1 || true
+  # Docker before 28 doesn't know --reserved-space, so there the whole cache goes.
+  docker builder prune -f --reserved-space 2GB > /dev/null 2>&1 || docker builder prune -f > /dev/null 2>&1 || true
 }
 healthy() {
   for _ in $(seq 30); do
@@ -58,7 +66,6 @@ main() {
 
   status "Step 2 of 5: Building $tag. This usually takes a few minutes, and Shelf keeps working meanwhile."
   image=$(docker compose config --images | head -n 1)
-  # ponytail: old images pile up; run "docker image prune" if disk space ever matters.
   docker build --progress=plain -t "$image:candidate" "$stage" >> updates/build.log 2>&1 \
     || fail "the new version did not build. The current one is still running."
 

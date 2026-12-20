@@ -193,7 +193,8 @@ The app checks the GitHub repository in `GITHUB_REPO` for a new release every 6 
 click **Check now** in **Admin > Updates**, and shows a banner when there is one. Clicking **Install**
 has the server download that release, build it, back up the database to `before-update.db` in the data volume,
 and go back to the previous version if the new one doesn't start. The update page shows each step as it happens,
-with the server's output underneath; it is also in `updates/build.log`.
+with the server's output underneath; it is also in `updates/build.log`. Afterwards the updater clears unused
+Docker images and trims the build cache to about 2 GB, including any from other projects on that server.
 
 Turn this on once, as the user who runs Docker (user ID 1000):
 
