@@ -8,10 +8,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { summarise } from './lib/ai.js';
 import { extract, fetchAndExtract } from './lib/extract.js';
 import { parseExport } from './lib/import.js';
+import { grade, PASSAGES } from './lib/reading.js';
 import { makeThumb } from './lib/thumbs.js';
 import { analyseVideo, isInstagram } from './lib/video.js';
 import {
-  adminPage, highlightsPage, joinPage, listPage, loginPage, messagePage, readerPage, savePage, settingsPage, setupPage, updatePage,
+  adminPage, highlightsPage, joinPage, listPage, loginPage, messagePage, readerPage, readingTestPage, savePage, settingsPage, setupPage, updatePage,
 } from './lib/views.js';
 
 // Only used to create the first account, named "admin", when there are none. Accounts are set up in the app.
@@ -114,6 +115,7 @@ if (!db.prepare("SELECT 1 FROM pragma_table_info('tokens') WHERE name = 'user_id
   db.exec('ALTER TABLE tokens ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1');
 }
 for (const [table, name, type] of [['users', 'shared_key', 'INTEGER NOT NULL DEFAULT 0'], ['users', 'seen_at', 'TEXT'],
+  ['users', 'wpm', 'INTEGER NOT NULL DEFAULT 230'],
   ['invites', 'share_key', 'INTEGER NOT NULL DEFAULT 0']]) {
   if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
 }
@@ -401,7 +403,7 @@ function originOf(req) {
 
 // Server warnings are for the admin only.
 const sidebar = (req, active, tag = '') => ({
-  active, tag, tags: allTags(req.user.id), version: VERSION, host: new URL(originOf(req)).host,
+  active, tag, tags: allTags(req.user.id), wpm: req.user.wpm, version: VERSION, host: new URL(originOf(req)).host,
   admin: Boolean(req.user.admin), certDays: req.user.admin ? certDaysLeft() : null, update: Boolean(req.user.admin) && isNewer(release.tag) && release.tag,
   counts: db.prepare(`SELECT COALESCE(SUM(status = 'unread'), 0) AS unread, COALESCE(SUM(favourite), 0) AS favourites,
     COALESCE(SUM(status = 'archived'), 0) AS archived, (SELECT COUNT(*) FROM highlights h JOIN items i ON i.id = h.item_id
@@ -446,11 +448,11 @@ function list(req, params) {
   return listPage({ side: sidebar(req, active, tag), items, view, q, tag, sort, summaries, back: `/?${params}` });
 }
 
-function reader(item) {
+function reader(item, wpm) {
   const highlights = db.prepare('SELECT * FROM highlights WHERE item_id = ? ORDER BY id').all(item.id);
   const next = db.prepare(`SELECT id FROM items WHERE user_id = ? AND status = 'unread' AND (created_at < ? OR (created_at = ? AND id < ?))
     ORDER BY created_at DESC, id DESC LIMIT 1`).get(item.user_id, item.created_at, item.created_at, item.id)?.id;
-  return readerPage({ item, allTags: allTags(item.user_id), highlights, next });
+  return readerPage({ item, allTags: allTags(item.user_id), highlights, next, wpm });
 }
 
 function highlightList(req, params) {
@@ -498,7 +500,7 @@ const settings = async (req, { result, token, error } = {}) => {
   return settingsPage({
     account: {
       error,
-      name: user.name, admin: Boolean(user.admin),
+      name: user.name, admin: Boolean(user.admin), wpm: user.wpm,
       notice: SAVED[new URL(req.url, 'http://localhost').searchParams.get('saved')],
       keyFrom: user.api_key ? 'app' : !keyFor(user) ? '' : user.admin ? 'env' : 'shared',
       // A shared key stays hidden from the people it's shared with, even its last characters.
@@ -826,6 +828,10 @@ async function handle(req, res) {
     if (pathname === '/') return send(res, 200, list(req, url.searchParams));
     if (pathname === '/highlights') return send(res, 200, highlightList(req, url.searchParams));
     if (pathname === '/settings') return send(res, 200, await settings(req));
+    if (pathname === '/reading-test') {
+      const passage = Math.floor(Math.random() * PASSAGES.length);
+      return send(res, 200, readingTestPage({ side: sidebar(req, 'settings'), passage }));
+    }
     if (pathname === '/admin') return send(res, 200, await admin(req));
     const download = (name, body, type) => send(res, 200, body, type, { 'Content-Disposition': 'attachment; filename="' + name + '"' });
     if (pathname === '/export.json') return download('shelf.json', JSON.stringify(exportItems(user.id), null, 2), 'application/json');
@@ -891,6 +897,15 @@ async function handle(req, res) {
     if (verb === 'delete') db.prepare(`DELETE FROM highlights WHERE id = ? ${mine}`).run(Number(id), user.id);
     else db.prepare(`UPDATE highlights SET note = ? WHERE id = ? ${mine}`).run(String(note ?? '').trim().slice(0, 5000), Number(id), user.id);
     return redirect(res, '/highlights');
+  }
+
+  if (req.method === 'POST' && pathname === '/reading-test') {
+    const form = await readBody(req);
+    const result = form.reset ? { wpm: 230 } : grade(form);
+    if (result.wpm) db.prepare('UPDATE users SET wpm = ? WHERE id = ?').run(result.wpm, user.id);
+    if (form.reset) return redirect(res, '/settings#reading');
+    req.user.wpm = result.wpm ?? user.wpm;
+    return send(res, 200, readingTestPage({ side: sidebar(req, 'settings'), result }));
   }
 
   if (req.method === 'POST' && pathname === '/password') {
@@ -993,7 +1008,7 @@ async function handle(req, res) {
   const [, id, verb] = pathname.match(/^\/items\/(\d+)(?:\/(\w+))?$/) || [];
   const item = id && owned(Number(id), user);
   if (!item) return send(res, 404, messagePage('Not found', 'There is nothing at this address.'));
-  if (req.method === 'GET' && !verb) return send(res, 200, reader(item));
+  if (req.method === 'GET' && !verb) return send(res, 200, reader(item, user.wpm));
   if (req.method !== 'POST') return send(res, 405, messagePage('Not allowed', 'Use the buttons on the item.'));
 
   const form = await readBody(req);

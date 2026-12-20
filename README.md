@@ -9,6 +9,7 @@ A vibe coded, self-hosted read-it-later app that runs in one container.
 - Instagram videos: what they're about, the transcript and any links mentioned
 - Tags, favourites, archive, search and sorting
 - Highlights and notes, reading progress, and Markdown or JSON export
+- A reading speed test, so reading times match how fast you read
 - Thumbnails, and archive, delete or summarise one item or many from the list
 - Import from Raindrop.io, download the extension, and install new releases from GitHub in the web app
 - Several people, each with their own reading list and Claude API key, joining by invite link

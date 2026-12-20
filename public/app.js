@@ -163,6 +163,20 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!busy) location.reload();
     }, 5000);
   }
+  // Reading speed test: one step on screen at a time, timing how long the passage is up.
+  const test = document.querySelector('[data-readtest]');
+  if (test) {
+    let started;
+    for (const button of test.querySelectorAll('[data-next]')) {
+      button.addEventListener('click', () => {
+        const step = button.dataset.next;
+        if (step === 'read') started = performance.now();
+        else test.elements.seconds.value = (performance.now() - started) / 1000;
+        for (const el of test.querySelectorAll('[data-step]')) el.hidden = el.dataset.step !== step;
+        scrollTo(0, 0);
+      });
+    }
+  }
   const update = document.querySelector('[data-update]');
   if (update) followUpdate(update);
 });

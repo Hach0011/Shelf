@@ -11,6 +11,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { extract } from './lib/extract.js';
 import { parseExport } from './lib/import.js';
+import { grade, PASSAGES, wordCount } from './lib/reading.js';
 import { isInstagram } from './lib/video.js';
 import { html } from './lib/views.js';
 
@@ -464,6 +465,12 @@ test('server: sign in, save, read, summarise, organise, delete', async (t) => {
   assert.doesNotMatch(listed, new RegExp(key), 'a token is only shown when it is made');
   await post(listed.match(/\/tokens\/\d+\/delete/)[0]);
   assert.equal((await api({ url: 'https://example.com/post' })).status, 401, 'a revoked token stops working');
+  assert.match(await get('/reading-test'), /data-readtest/);
+  const done = await (await post('/reading-test', { passage: '0', seconds: '60', q0: '1', q1: '0', q2: '2' })).text();
+  assert.match(done, new RegExp(`You read at ${wordCount(PASSAGES[0])} words per minute`));
+  assert.match(await get('/settings'), new RegExp(`Based on ${wordCount(PASSAGES[0])} words per minute`));
+  await post('/reading-test', { reset: '1' });
+  assert.match(await get('/settings'), /Based on 230 words per minute/);
   assert.match((await post('/logout')).headers.get('set-cookie'), /Max-Age=0/);
 });
 
@@ -522,4 +529,14 @@ test('an invited user cannot reach the private network or use the Instagram cook
   };
   assert.doesNotMatch(await downloads(guest, 'abc'), /--cookies/);
   assert.match(await downloads(admin, 'def'), /--cookies/);
+});
+
+test('the reading test gives a speed only for a believable read that was understood', () => {
+  const right = { passage: '0', seconds: '60', q0: '1', q1: '0', q2: '2' };
+  assert.equal(grade(right).wpm, wordCount(PASSAGES[0]));
+  assert.equal(grade({ ...right, q2: '0' }).correct, 2);
+  assert.match(grade({ ...right, q1: '1', q2: '0' }).problem, /1 of 3/);
+  assert.match(grade({ ...right, seconds: '2' }).problem, /doesn't look like/);
+  assert.match(grade({ ...right, seconds: '' }).problem, /incomplete/);
+  assert.match(grade({ passage: '9', seconds: '60' }).problem, /incomplete/);
 });

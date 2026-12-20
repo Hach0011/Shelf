@@ -396,3 +396,10 @@ label.setting > div:first-child { flex: 1; }
   .entry { flex-basis: 0; }
   .item .quick { width: 100%; justify-content: flex-end; }
 }
+
+/* Reading speed test, in your own reading typeface and size so the result matches. */
+.readtest [data-step] { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; margin-top: 24px; }
+.passage { max-width: var(--width); font: var(--size)/1.7 var(--body-font); color: var(--text); }
+.passage p + p { margin-top: 1em; }
+.readtest fieldset { display: grid; gap: 8px; width: 100%; margin: 0; padding: 14px 18px; border: 1px solid var(--line); border-radius: 12px; }
+.readtest legend { font-weight: 600; padding: 0 6px; }
