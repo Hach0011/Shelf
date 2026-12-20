@@ -523,7 +523,7 @@ const admin = async (req, { invite } = {}) => adminPage({
 // ---- New releases on GitHub ----
 // The app only checks and offers. update.sh on the server does the installing, and only of a release tag
 // from the repository named in its own .env, so the app never chooses what code runs.
-const REPO_SETTING = process.env.GITHUB_REPO ?? 'LiamHammersley/Shelf'; // set it empty to stop checking
+const REPO_SETTING = process.env.GITHUB_REPO ?? 'Hach0011/Shelf'; // set it empty to stop checking
 const REPO = /^[\w.-]+\/[\w.-]+$/.test(REPO_SETTING) ? REPO_SETTING : '';
 const GITHUB_API = process.env.GITHUB_API || 'https://api.github.com';
 let release = { tag: '', notes: '', checked: '', error: '' };

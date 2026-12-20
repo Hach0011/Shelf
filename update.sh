@@ -37,7 +37,7 @@ main() {
   local tag repo image
   tag=$(head -c 40 updates/working | tr -d '\r\n')
   [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "\"$tag\" is not a release tag."
-  repo=LiamHammersley/Shelf
+  repo=Hach0011/Shelf
   if grep -q '^GITHUB_REPO=' .env 2> /dev/null; then
     repo=$(sed -n 's/^GITHUB_REPO=//p' .env | tr -d "\r\"' " | tail -n 1)
   fi

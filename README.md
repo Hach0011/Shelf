@@ -20,7 +20,7 @@ You need a machine with Docker and Git.
 1. Get the code. `mkdir updates` makes sure that folder belongs to you and not to Docker:
 
    ```sh
-   git clone https://github.com/LiamHammersley/Shelf.git && cd Shelf && mkdir updates
+   git clone https://github.com/Hach0011/Shelf.git && cd Shelf && mkdir updates
    ```
 
 2. Build and start it:
@@ -177,7 +177,7 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 |---|---|---|
 | `APP_PASSWORD` | | If there are no accounts yet, makes one named `admin` with this password (8+ characters) |
 | `ANTHROPIC_API_KEY` | | The admin's Claude API key, unless they save one in the app |
-| `GITHUB_REPO` | `LiamHammersley/Shelf` | Where to check for new releases. Set it empty to stop |
+| `GITHUB_REPO` | `Hach0011/Shelf` | Where to check for new releases. Set it empty to stop |
 | `TRUST_PROXY` | | `1` counts failed sign-ins per visitor behind a proxy. See below |
 | `ANTHROPIC_MODEL` | `claude-opus-5-5` | `claude-sonnet-5-5` costs about half as much |
 | `WHISPER_MODEL` | `Xenova/whisper-base` | `Xenova/whisper-small` is more accurate and slower |
