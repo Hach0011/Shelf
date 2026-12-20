@@ -15,8 +15,15 @@ A vibe coded, self-hosted read-it-later app that runs in one container.
 
 ## Start it
 
-1. On a Linux server, run `mkdir updates` so the folder belongs to you and not to Docker.
-2. Run:
+You need a machine with Docker and Git.
+
+1. Get the code. `mkdir updates` makes sure that folder belongs to you and not to Docker:
+
+   ```sh
+   git clone https://github.com/LiamHammersley/Shelf.git && cd Shelf && mkdir updates
+   ```
+
+2. Build and start it:
 
    ```sh
    docker compose up -d --build
@@ -38,7 +45,8 @@ which nobody else can see in the app. Each person adds their own Claude API key,
 to them, or the admin can share theirs without the other person seeing it: tick **Let them use my Claude key** when
 creating the invite, or choose **Manage > Share my key** next to someone who has already joined.
 A key the person saves themselves takes priority. Only the admin can install updates, download the whole database,
-and invite or remove people. Removing someone deletes everything they saved.
+and invite or remove people. That database holds everyone's lists and API keys. Removing someone deletes
+everything they saved.
 
 Invited users can't save pages from your private network, and their videos are downloaded without your
 Instagram cookies. Only the admin's saves can do either.
@@ -55,7 +63,7 @@ install an extension for you.
 2. Open `chrome://extensions` and turn on **Developer mode**.
 3. Choose **Load unpacked** and pick the `extension` folder.
 4. In the web app, open **Settings > Access tokens** and create one.
-5. Open the extension's **Options**, enter your `https://` address and the token, then **Connect**.
+5. Open the extension's **Options**, enter your `https://` address and the token, then **Save and test**.
 
 Click the icon (or press Alt+Shift+S) to save the current page. It sends the page as you see it,
 so articles behind a login still save. The popup then lets you add tags or mark it a favourite. Right-click
@@ -90,7 +98,7 @@ If it doesn't save, add a **Show Result** action at the end to see the server's 
 
 You can also drag the **Save to Shelf** bookmarklet from **Settings** to your browser's bookmarks bar.
 
-For HTTPS, put it behind a reverse proxy, or use Tailscale (`tailscale serve --bg 8080`), which also lets you
+For HTTPS, put it behind a reverse proxy, or use Tailscale (`tailscale serve --bg 80`), which also lets you
 reach it away from home without opening a port. Don't expose it to the internet over plain HTTP.
 
 Ten wrong passwords lock an address out for 15 minutes. Behind a proxy every visitor shares the proxy's
@@ -126,7 +134,7 @@ the sidebar in its last 30 days.
 ## Importing bookmarks
 
 Under **Settings > Import & export**, upload a CSV exported from Raindrop.io. Titles, dates, tags, folders (as tags),
-favourites, notes and highlights come across; cover images don't. Links you've already saved are left alone.
+favourites, notes, highlights and cover images come across. Links you've already saved aren't added again.
 
 Article text is then fetched one page at a time. A page that can't be read keeps its imported excerpt and
 gets a **Fetch article** button. Instagram videos are not analysed on import, so importing costs nothing:
@@ -145,7 +153,7 @@ export your Instagram cookies in Netscape `cookies.txt` format to your Downloads
 docker compose cp "$HOME/Downloads/cookies.txt" readlater:/data/cookies.txt
 ```
 
-Then delete the downloaded file. Those cookies give full access to that account, so keep them out of this
+Only the admin's videos use these cookies. Then delete the downloaded file. Those cookies give full access to that account, so keep them out of this
 folder and any other synced one. Instagram may also restrict accounts that download automatically, so a
 spare account is safer than your main one.
 
@@ -207,13 +215,24 @@ a release, so turn on two-factor sign-in for GitHub. To turn updating off, run `
 ## Backup
 
 The app copies the database once a day into `backups` in the data volume and keeps the newest 7. Those are on
-the same disk as the app, so also keep a copy elsewhere: **Admin > Storage & backups** downloads the database. To
-restore one, stop the app and copy it over `/data/readlater.db`, then start it again.
+the same disk as the app, so also keep a copy elsewhere: **Admin > Storage & backups** downloads the database.
 
-For pictures and Instagram cookies too, copy the whole volume.
+To restore a downloaded database, run these in the app's folder. They replace everything saved since that copy:
 
-Everything lives in the `data` volume, including any Instagram cookies, so put the copy somewhere private
-that doesn't sync. Stop the app so the database is complete, then copy it out:
+```sh
+docker compose stop
+```
+
+```sh
+docker compose run --rm --no-deps -T readlater sh -c 'rm -f /data/readlater.db-wal /data/readlater.db-shm; cat > /data/readlater.db' < shelf-backup.db
+```
+
+```sh
+docker compose start
+```
+
+The downloaded database doesn't include pictures or Instagram cookies. To copy everything, stop the app and
+copy the whole `data` volume. It holds API keys and cookies, so put it somewhere private that doesn't sync:
 
 ```sh
 docker compose stop
