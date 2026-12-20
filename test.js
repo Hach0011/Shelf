@@ -87,14 +87,14 @@ test('serves HTTPS once a certificate is in the data folder', { skip: noOpenssl 
     host: '127.0.0.1', port: log.match(/HTTPS is on \((\d+)\)/)[1], path: '/login', method: 'POST',
     rejectUnauthorized: false, headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
   });
-  req.end('password=correct-horse');
+  req.end('name=admin&password=correct-horse');
   const [res] = await once(req, 'response');
   res.resume();
   assert.match(res.headers['set-cookie'][0], /; Secure/);
   assert.equal(res.headers['strict-transport-security'], 'max-age=31536000');
 });
 
-test('first run: set up in the app, then change the password and key', async (t) => {
+test('accounts: set up, invite someone, keep reading lists apart', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'rl-setup-'));
   const { APP_PASSWORD, ANTHROPIC_API_KEY, ...env } = process.env;
   const app = spawn(process.execPath, ['server.js'], {
@@ -115,10 +115,11 @@ test('first run: set up in the app, then change the password and key', async (t)
   const cookieOf = (res) => res.headers.get('set-cookie')?.match(/session=\w+/)[0];
 
   assert.equal((await go('/')).headers.get('location'), '/setup', 'nothing works until it is set up');
-  const setup = { code, password: 'first-pass', confirm: 'first-pass', key: 'sk-ant-test-0123456789abcdefghij' };
+  const setup = { code, name: 'owner', password: 'first-pass', confirm: 'first-pass', key: 'sk-ant-test-0123456789abcdefghij' };
   assert.equal((await go('/setup', { ...setup, code: 'nope' })).status, 401);
   assert.equal((await go('/setup', { ...setup, confirm: 'other-pass' })).status, 400);
   assert.equal((await go('/setup', { ...setup, key: 'not-a-key' })).status, 400);
+  assert.equal((await go('/setup', { ...setup, name: 'no spaces' })).status, 400);
   const done = await go('/setup', setup);
   assert.equal(done.headers.get('location'), '/');
   let cookie = cookieOf(done);
@@ -129,13 +130,51 @@ test('first run: set up in the app, then change the password and key', async (t)
   const changed = await go('/password', { current: 'first-pass', password: 'second-pass', confirm: 'second-pass' }, cookie);
   assert.equal(changed.headers.get('location'), '/settings?saved=password#account');
   assert.match((await go('/settings', null, cookie)).headers.get('location'), /^\/login/, 'the old session is signed out');
-  assert.equal((await go('/login', { password: 'first-pass' })).status, 401);
-  cookie = cookieOf(await go('/login', { password: 'second-pass' }));
+  assert.equal((await go('/login', { name: 'owner', password: 'first-pass' })).status, 401);
+  assert.equal((await go('/login', { name: 'nobody', password: 'second-pass' })).status, 401);
+  cookie = cookieOf(await go('/login', { name: 'OWNER', password: 'second-pass' }));
   assert.match(await (await go('/settings?saved=password', null, cookie)).text(), /Password changed/);
 
   assert.equal((await go('/apikey', { key: 'bad' }, cookie)).status, 400);
   assert.equal((await go('/apikey', { remove: '1' }, cookie)).headers.get('location'), '/settings?saved=key-removed#account');
   assert.match(await (await go('/settings', null, cookie)).text(), /Not set, so summaries/);
+
+  // Inviting someone. The link works once, and only for the account it makes.
+  const invite = (await (await go('/invites', {}, cookie)).text()).match(/data-copy="http:\/\/[^"]+(\/join\/[\w-]{43})"/)[1];
+  assert.equal((await go(invite)).status, 200);
+  const join = { name: 'guest', password: 'guest-pass', confirm: 'guest-pass', admin: '1' };
+  assert.equal((await go(invite, { ...join, name: 'Owner' })).status, 400, 'usernames are unique, whatever the case');
+  const joined = await go(invite, join);
+  assert.equal(joined.headers.get('location'), '/');
+  const guest = cookieOf(joined);
+  assert.equal((await go(invite)).status, 404, 'an invite works once');
+  assert.equal((await go(`/join/${'x'.repeat(43)}`)).status, 404);
+
+  const add = (who, url) => go('/add', { url, html: page }, who);
+  const ownerItem = (await add(cookie, 'https://example.com/a')).headers.get('location');
+  const guestItem = (await add(guest, 'https://example.com/a')).headers.get('location');
+  assert.notEqual(ownerItem, guestItem, 'the same link can be in both lists');
+  assert.equal((await go(ownerItem, null, guest)).status, 404, "nobody can open someone else's item");
+  assert.equal((await go(`/thumb/${ownerItem.split('/')[2]}`, null, guest)).status, 404);
+  assert.equal((await go(`${ownerItem}/delete`, {}, guest)).status, 404);
+  assert.equal((await go('/bulk', { do: `delete:${ownerItem.split('/')[2]}` }, guest)).status, 303);
+  assert.equal((await go(ownerItem, null, cookie)).status, 200, 'bulk actions skip other people\'s items');
+  assert.equal(JSON.parse(await (await go('/export.json', null, guest)).text()).length, 1);
+  for (const url of ['/update', '/update/progress', '/backup', '/settings']) {
+    const res = await go(url, null, guest);
+    if (url === '/settings') assert.doesNotMatch(await res.text(), /Invite someone|Storage used/, 'only the admin sees the server');
+    else assert.equal(res.status, 403, `${url} is for the admin only`);
+  }
+  assert.equal((await go('/invites', {}, guest)).status, 403);
+  assert.match(await (await go('/', null, guest)).text(), /Test article/);
+
+  // Removing someone removes everything of theirs.
+  const settingsPage = await (await go('/settings', null, cookie)).text();
+  const guestId = settingsPage.match(/action="\/users\/(\d+)\/delete"/)[1];
+  assert.doesNotMatch(settingsPage, /action="\/users\/1\/delete"/, "the admin can't remove themself");
+  assert.equal((await go(`/users/${guestId}/delete`, {}, cookie)).status, 303);
+  assert.match((await go('/', null, guest)).headers.get('location'), /^\/login/, 'their sessions end');
+  assert.equal((await go('/login', { name: 'guest', password: 'guest-pass' })).status, 401);
 });
 
 // Replies to any Messages request with the given text, streamed the way the API does it.
@@ -204,7 +243,8 @@ test('server: sign in, save, read, summarise, organise, delete', async (t) => {
   });
 
   assert.equal((await call('/')).status, 303, 'signed-out visitors are sent to sign in');
-  const login = await call('/login', { method: 'POST', body: new URLSearchParams({ password: 'correct-horse', next: '//evil.example' }) });
+  // APP_PASSWORD from before 1.8 becomes the "admin" account.
+  const login = await call('/login', { method: 'POST', body: new URLSearchParams({ name: 'admin', password: 'correct-horse', next: '//evil.example' }) });
   assert.equal(login.headers.get('location'), '/', 'no open redirect');
   const cookie = login.headers.get('set-cookie').split(';')[0];
   const newToken = (headers) => call('/tokens', { method: 'POST', headers, body: new URLSearchParams({ name: 'Test browser' }) });
@@ -223,7 +263,7 @@ test('server: sign in, save, read, summarise, organise, delete', async (t) => {
   assert.equal(empty.state, 'ready', 'a re-save with no text keeps the earlier copy');
 
   const signIn = (password, next = '/', from = '10.0.0.1') => call('/login', {
-    method: 'POST', headers: { 'X-Forwarded-For': from }, body: new URLSearchParams({ password, next }),
+    method: 'POST', headers: { 'X-Forwarded-For': from }, body: new URLSearchParams({ name: 'admin', password, next }),
   });
   for (const bad of ['/\t/evil.example', '/\\evil.example', 'https://evil.example']) {
     assert.equal((await signIn('correct-horse', bad)).headers.get('location'), '/', `no open redirect: ${JSON.stringify(bad)}`);
@@ -378,6 +418,14 @@ test('server: sign in, save, read, summarise, organise, delete', async (t) => {
   assert.equal(await readFile(path.join(dir, 'install-request'), 'utf8'), 'v99.0.0\n', 'only the release tag is handed over');
   assert.match(await get('/update'), /Installing v99\.0\.0\. Waiting for the updater/);
   assert.equal((await post('/update')).status, 409, 'one update at a time');
+  // The page follows the updater's steps and log.
+  await writeFile(path.join(dir, 'status.txt'), 'Step 2 of 5: Building v99.0.0.');
+  await writeFile(path.join(dir, 'build.log'), `${'early line\n'.repeat(50)}#5 RUN npm ci <b>\n`);
+  const progress = await (await call('/update/progress', { headers: { cookie } })).json();
+  assert.equal(progress.pending, true);
+  assert.equal(progress.message, 'Step 2 of 5: Building v99.0.0.');
+  assert.equal(progress.log.split('\n').length, 40, 'only the end of the log');
+  assert.match(await get('/update'), /<progress max="5" value="2">[\s\S]*#5 RUN npm ci &lt;b&gt;/);
   const elsewhere = { cookie, 'Sec-Fetch-Site': 'same-site', Origin: 'https://other.example' };
   assert.equal((await call('/add', { method: 'POST', headers: elsewhere, body: new URLSearchParams({ url: 'https://example.com/x' }) })).status, 403,
     'a form on another site cannot post here');

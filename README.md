@@ -11,6 +11,7 @@ A vibe coded, self-hosted read-it-later app that runs in one container.
 - Highlights and notes, reading progress, and Markdown or JSON export
 - Thumbnails, and archive, delete or summarise one item or many from the list
 - Import from Raindrop.io, download the extension, and install new releases from GitHub in the web app
+- Several people, each with their own reading list and Claude API key, joining by invite link
 
 ## Start it
 
@@ -27,12 +28,23 @@ A vibe coded, self-hosted read-it-later app that runs in one container.
    docker compose logs readlater
    ```
 
-   Then choose a password and, if you like, add your Claude API key (create one at
-   <https://platform.claude.com>). You can change both later in **Settings > Account**.
+   Then create the admin account: a username, a password and, if you like, your Claude API key (create one at
+   <https://platform.claude.com>). You can change the password and key later in **Settings > Account**.
 
-The code stops a stranger on your network from setting Shelf up before you do. The password is stored only as
-a hash; the API key is stored in the database, so keep backups private. To update from the web app, see
+The code stops a stranger on your network from setting Shelf up before you do. Passwords are stored only as
+hashes; API keys are stored in the database, so keep backups private. To update from the web app, see
 [Updating](#updating).
+
+## Users
+
+The admin can invite people from **Settings > Users**, which makes a one-time link that works for 7 days. Each
+person chooses their own username and password and gets their own reading list, highlights and access tokens,
+which nobody else can see in the app. Each person adds their own Claude API key, so their summaries are billed
+to them. Only the admin can install updates, download the whole database, and invite or remove people. Removing
+someone deletes everything they saved.
+
+Upgrading from before 1.8? Your password becomes an account named `admin`, which keeps everything you saved.
+Sign in with `admin` and your usual password.
 
 ## Browser extension (Chrome, Edge, Brave and other Chromium browsers)
 
@@ -143,8 +155,8 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `APP_PASSWORD` | | Sign-in password (8+ characters), instead of setting one in the app |
-| `ANTHROPIC_API_KEY` | | Claude API key, instead of adding one in the app |
+| `APP_PASSWORD` | | If there are no accounts yet, makes one named `admin` with this password (8+ characters) |
+| `ANTHROPIC_API_KEY` | | The admin's Claude API key, unless they save one in the app |
 | `GITHUB_REPO` | `LiamHammersley/Shelf` | Where to check for new releases. Set it empty to stop |
 | `TRUST_PROXY` | | `1` counts failed sign-ins per visitor behind a proxy. See below |
 | `ANTHROPIC_MODEL` | `claude-opus-5-5` | `claude-sonnet-5-5` costs about half as much |
@@ -160,7 +172,8 @@ caption and transcript, are sent to Anthropic when you use them.
 The app checks the GitHub repository in `GITHUB_REPO` for a new release every 6 hours, or when you
 click **Check now** in **Settings > Storage & server**, and shows a banner when there is one. Clicking **Install**
 has the server download that release, build it, back up the database to `before-update.db` in the data volume,
-and go back to the previous version if the new one doesn't start. The build log is `updates/build.log`.
+and go back to the previous version if the new one doesn't start. The update page shows each step as it happens,
+with the server's output underneath; it is also in `updates/build.log`.
 
 Turn this on once, as the user who runs Docker (user ID 1000):
 
@@ -178,7 +191,6 @@ Anyone who can push to that repository, or sign in to your GitHub account, could
 a release, so turn on two-factor sign-in for GitHub. To turn updating off, run `crontab -e` and delete the
 `update.sh` line.
 
-## Backup
 ## Backup
 
 The app copies the database once a day into `backups` in the data volume and keeps the newest 7. Those are on

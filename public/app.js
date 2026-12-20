@@ -163,7 +163,33 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!busy) location.reload();
     }, 5000);
   }
+  const update = document.querySelector('[data-update]');
+  if (update) followUpdate(update);
 });
+
+// Shows each step of a software update as the server works through it. While Shelf restarts the
+// requests fail, so it says so and keeps asking; once the update is over the page reloads with the result.
+function followUpdate(box) {
+  const bar = box.querySelector('progress');
+  const message = box.querySelector('[data-message]');
+  const log = box.querySelector('.log');
+  const poll = async () => {
+    try {
+      const res = await fetch('/update/progress', { cache: 'no-store' });
+      if (!res.ok || res.redirected) throw new Error(res.status);
+      const state = await res.json();
+      if (!state.pending) return location.reload();
+      message.textContent = state.message;
+      log.textContent = state.log;
+      const [, step, steps] = state.message.match(/Step (\d) of (\d)/) || [];
+      if (step) Object.assign(bar, { max: steps, value: step });
+    } catch {
+      message.textContent = 'Shelf is restarting. This page carries on once it is back.';
+    }
+    setTimeout(poll, 2000);
+  };
+  setTimeout(poll, 2000);
+}
 
 document.addEventListener('click', (e) => {
   for (const open of document.querySelectorAll('.pop[open]')) if (!open.contains(e.target)) open.open = false;

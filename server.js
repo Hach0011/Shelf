@@ -11,15 +11,16 @@ import { parseExport } from './lib/import.js';
 import { makeThumb } from './lib/thumbs.js';
 import { analyseVideo, isInstagram } from './lib/video.js';
 import {
-  highlightsPage, listPage, loginPage, messagePage, readerPage, savePage, settingsPage, setupPage, updatePage,
+  highlightsPage, joinPage, listPage, loginPage, messagePage, readerPage, savePage, settingsPage, setupPage, updatePage,
 } from './lib/views.js';
 
-// The password and Claude key can be set in the app or in .env. The app's own settings win.
+// Only used to create the first account, named "admin", when there are none. Accounts are set up in the app.
 const ENV_PASSWORD = process.env.APP_PASSWORD || '';
 if (ENV_PASSWORD && ENV_PASSWORD.length < 8) {
   console.error('APP_PASSWORD must be at least 8 characters.');
   process.exit(1);
 }
+// The admin's Claude key until they save one in the app. Everyone else adds their own.
 const ENV_KEY = process.env.ANTHROPIC_API_KEY || '';
 const PORT = Number(process.env.PORT) || 8080;
 const DATA_DIR = path.resolve(process.env.DATA_DIR || 'data');
@@ -30,11 +31,10 @@ const { version: VERSION } = JSON.parse(readFileSync(new URL('./package.json', i
 
 mkdirSync(DATA_DIR, { recursive: true });
 const db = new DatabaseSync(path.join(DATA_DIR, 'readlater.db'));
-db.exec(`
-  PRAGMA journal_mode = WAL;
-  CREATE TABLE IF NOT EXISTS items (
+const ITEMS_TABLE = `CREATE TABLE IF NOT EXISTS items (
     id INTEGER PRIMARY KEY,
-    url TEXT NOT NULL UNIQUE,
+    user_id INTEGER NOT NULL DEFAULT 1,
+    url TEXT NOT NULL,
     kind TEXT NOT NULL,
     title TEXT NOT NULL,
     byline TEXT NOT NULL DEFAULT '',
@@ -50,8 +50,16 @@ db.exec(`
     favourite INTEGER NOT NULL DEFAULT 0,
     state TEXT NOT NULL DEFAULT 'processing',
     error TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
-  );
+    created_at TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    image TEXT NOT NULL DEFAULT '',
+    thumb INTEGER NOT NULL DEFAULT 0,
+    progress INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (user_id, url)
+  );`;
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  ${ITEMS_TABLE}
   CREATE TABLE IF NOT EXISTS highlights (
     id INTEGER PRIMARY KEY,
     item_id INTEGER NOT NULL,
@@ -64,8 +72,28 @@ db.exec(`
     name TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password TEXT NOT NULL,
+    admin INTEGER NOT NULL DEFAULT 0,
+    api_key TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS sessions (
+    hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS invites (
+    id INTEGER PRIMARY KEY,
+    hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS tokens (
     id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL DEFAULT 1,
     name TEXT NOT NULL,
     hash TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL,
@@ -80,8 +108,34 @@ for (const [name, type] of [['note', "TEXT NOT NULL DEFAULT ''"], ['image', "TEX
     db.exec(`ALTER TABLE items ADD COLUMN ${name} ${type}`);
   }
 }
+if (!db.prepare("SELECT 1 FROM pragma_table_info('tokens') WHERE name = 'user_id'").get()) {
+  db.exec('ALTER TABLE tokens ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1');
+}
+// Before 1.8 there was one reading list, with each link saved once. Now each person has their own, so the
+// table is rebuilt to allow a link once per person. Everything saved so far goes to the first account.
+if (db.prepare("SELECT sql FROM sqlite_master WHERE name = 'items'").get().sql.includes('url TEXT NOT NULL UNIQUE')) {
+  const columns = db.prepare("SELECT name FROM pragma_table_info('items')").all().map((c) => c.name).join(', ');
+  db.exec('BEGIN');
+  try {
+    db.exec(`ALTER TABLE items RENAME TO items_old; ${ITEMS_TABLE}
+      INSERT INTO items (${columns}) SELECT ${columns} FROM items_old; DROP TABLE items_old;`);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
 
 const getItem = (id) => db.prepare('SELECT * FROM items WHERE id = ?').get(id);
+// An item, only if it belongs to this person.
+const owned = (id, user) => {
+  const item = getItem(id);
+  return item?.user_id === user.id ? item : undefined;
+};
+const getUser = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+// Everyone uses their own Claude key. The admin can also use the one in .env.
+const keyFor = (user) => user?.api_key || (user?.admin ? ENV_KEY : '');
+const keyOf = (item) => keyFor(getUser(item.user_id));
 // Column names come from this file only, never from a request.
 const update = (id, fields) => db.prepare(
   `UPDATE items SET ${Object.keys(fields).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`,
@@ -152,7 +206,7 @@ function queueSummary(id) {
       const item = getItem(id);
       if (!item) return;
       if (!item.content) throw new Error('The article text could not be fetched.');
-      update(id, { summary: await summarise(item.title, item.text) });
+      update(id, { summary: await summarise(item.title, item.text, keyOf(item)) });
       summaries.delete(id);
     } catch (err) {
       summaries.set(id, err.message);
@@ -168,7 +222,7 @@ function queueVideo(id) {
     const item = getItem(id);
     if (!item) return;
     try {
-      const r = await analyseVideo(item.url);
+      const r = await analyseVideo(item.url, keyOf(item));
       update(id, {
         title: r.title,
         byline: r.uploader,
@@ -208,7 +262,7 @@ const siteOf = (link) => new URL(link).hostname.replace(/^www\./, '');
 // Imported articles are fetched one at a time in the background. Nothing here calls Claude:
 // videos wait for their Analyse button, so an import costs nothing.
 let importQueue = Promise.resolve();
-function importBookmarks(csv) {
+function importBookmarks(user, csv) {
   const counts = { added: 0, existing: 0, invalid: 0, videos: 0 };
   for (const row of parseExport(csv)) {
     let link;
@@ -218,7 +272,7 @@ function importBookmarks(csv) {
       counts.invalid++;
       continue;
     }
-    const existing = db.prepare('SELECT id, image FROM items WHERE url = ?').get(link);
+    const existing = db.prepare('SELECT id, image FROM items WHERE user_id = ? AND url = ?').get(user.id, link);
     if (existing) {
       if (!existing.image && row.image) {
         update(existing.id, { image: row.image });
@@ -230,6 +284,7 @@ function importBookmarks(csv) {
     const video = isInstagram(link);
     const created = new Date(row.created);
     const id = insert({
+      user_id: user.id,
       url: link,
       kind: video ? 'video' : 'article',
       title: row.title || link,
@@ -251,16 +306,17 @@ function importBookmarks(csv) {
   return counts;
 }
 
-async function save({ url, html: pageHtml, title, tags, favourite }) {
+async function save(user, { url, html: pageHtml, title, tags, favourite }) {
   const link = normaliseUrl(url);
   const video = isInstagram(link);
-  let item = db.prepare('SELECT * FROM items WHERE url = ?').get(link);
+  let item = db.prepare('SELECT * FROM items WHERE user_id = ? AND url = ?').get(user.id, link);
   if (item) {
     update(item.id, { status: 'unread', tags: parseTags(`${item.tags},${tags ?? ''}`), ...(favourite && { favourite: 1 }) });
     if (item.state === 'processing' || (item.state === 'ready' && (video || !pageHtml))) return item.id;
   } else {
     item = {
       id: insert({
+        user_id: user.id,
         url: link,
         kind: video ? 'video' : 'article',
         title: String(title || link),
@@ -286,10 +342,16 @@ function remove(id) {
   summaries.delete(id);
 }
 
+function removeUser(id) {
+  for (const item of db.prepare('SELECT id FROM items WHERE user_id = ?').all(id)) remove(item.id);
+  for (const table of ['tokens', 'sessions']) db.prepare(`DELETE FROM ${table} WHERE user_id = ?`).run(id);
+  db.prepare('DELETE FROM users WHERE id = ?').run(id);
+}
+
 // The list's buttons: one item, or every ticked one.
-function bulk(action, ids) {
+function bulk(user, action, ids) {
   for (const id of ids) {
-    const item = getItem(id);
+    const item = owned(id, user);
     if (!item) continue;
     if (action === 'delete') remove(id);
     else if (action === 'archive') update(id, { status: 'archived' });
@@ -307,8 +369,8 @@ function bulk(action, ids) {
 // Items saved before there were thumbnails get one now.
 for (const { id } of db.prepare('SELECT id FROM items WHERE thumb = 0').all()) queueThumb(id);
 
-const allTags = () => [...new Set(
-  db.prepare("SELECT tags FROM items WHERE tags != ''").all().flatMap((row) => row.tags.split(',')),
+const allTags = (userId) => [...new Set(
+  db.prepare("SELECT tags FROM items WHERE user_id = ? AND tags != ''").all(userId).flatMap((row) => row.tags.split(',')),
 )].sort();
 
 const like = (q) => `%${q.replace(/[\\%_]/g, '\\$&')}%`;
@@ -322,10 +384,13 @@ function originOf(req) {
   return `${scheme}://${/^[\w.:[\]-]+$/.test(req.headers.host) ? req.headers.host : 'localhost'}`;
 }
 
+// Server warnings are for the admin only.
 const sidebar = (req, active, tag = '') => ({
-  active, tag, certDays: certDaysLeft(), update: isNewer(release.tag) && release.tag, tags: allTags(), version: VERSION, host: new URL(originOf(req)).host,
+  active, tag, tags: allTags(req.user.id), version: VERSION, host: new URL(originOf(req)).host,
+  certDays: req.user.admin ? certDaysLeft() : null, update: Boolean(req.user.admin) && isNewer(release.tag) && release.tag,
   counts: db.prepare(`SELECT COALESCE(SUM(status = 'unread'), 0) AS unread, COALESCE(SUM(favourite), 0) AS favourites,
-    COALESCE(SUM(status = 'archived'), 0) AS archived, (SELECT COUNT(*) FROM highlights) AS highlights FROM items`).get(),
+    COALESCE(SUM(status = 'archived'), 0) AS archived, (SELECT COUNT(*) FROM highlights h JOIN items i ON i.id = h.item_id
+    WHERE i.user_id = ?1) AS highlights FROM items WHERE user_id = ?1`).get(req.user.id),
 });
 
 const VIEWS = {
@@ -345,8 +410,8 @@ function list(req, params) {
   const q = params.get('q') || '';
   const tag = params.get('tag') || '';
   const sort = Object.hasOwn(SORTS, params.get('sort') ?? '') ? params.get('sort') : 'new';
-  const where = [];
-  const args = [];
+  const where = ['user_id = ?'];
+  const args = [req.user.id];
   if (Object.hasOwn(VIEWS, view)) where.push(VIEWS[view]);
   if (tag) {
     where.push("instr(',' || tags || ',', ?) > 0");
@@ -360,7 +425,7 @@ function list(req, params) {
   }
   const columns = 'id, url, kind, title, site, excerpt, words, summary, tags, status, favourite, state, error, created_at, progress, thumb';
   const items = db.prepare(
-    `SELECT ${columns} FROM items ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${SORTS[sort]}`,
+    `SELECT ${columns} FROM items WHERE ${where.join(' AND ')} ORDER BY ${SORTS[sort]}`,
   ).all(...args);
   const active = tag || q ? '' : ['archive', 'favourites'].includes(view) ? view : 'unread';
   return listPage({ side: sidebar(req, active, tag), items, view, q, tag, sort, summaries, back: `/?${params}` });
@@ -368,27 +433,26 @@ function list(req, params) {
 
 function reader(item) {
   const highlights = db.prepare('SELECT * FROM highlights WHERE item_id = ? ORDER BY id').all(item.id);
-  const next = db.prepare(`SELECT id FROM items WHERE status = 'unread' AND (created_at < ? OR (created_at = ? AND id < ?))
-    ORDER BY created_at DESC, id DESC LIMIT 1`).get(item.created_at, item.created_at, item.id)?.id;
-  return readerPage({ item, allTags: allTags(), highlights, next });
+  const next = db.prepare(`SELECT id FROM items WHERE user_id = ? AND status = 'unread' AND (created_at < ? OR (created_at = ? AND id < ?))
+    ORDER BY created_at DESC, id DESC LIMIT 1`).get(item.user_id, item.created_at, item.created_at, item.id)?.id;
+  return readerPage({ item, allTags: allTags(item.user_id), highlights, next });
 }
 
 function highlightList(req, params) {
   const q = params.get('q') || '';
   const notesOnly = params.get('notes') === '1';
   const rows = db.prepare(`SELECT h.*, items.title, items.site FROM highlights h JOIN items ON items.id = h.item_id
-    WHERE (h.quote || ' ' || h.note || ' ' || items.title) LIKE ? ESCAPE '\\' ${notesOnly ? "AND h.note != ''" : ''}
-    ORDER BY items.created_at DESC, h.item_id, h.id`).all(like(q));
-  const totals = db.prepare(`SELECT COUNT(*) AS highlights, COALESCE(SUM(note != ''), 0) AS notes,
-    COUNT(DISTINCT item_id) AS articles FROM highlights`).get();
+    WHERE items.user_id = ? AND (h.quote || ' ' || h.note || ' ' || items.title) LIKE ? ESCAPE '\\' ${notesOnly ? "AND h.note != ''" : ''}
+    ORDER BY items.created_at DESC, h.item_id, h.id`).all(req.user.id, like(q));
+  const totals = db.prepare(`SELECT COUNT(*) AS highlights, COALESCE(SUM(h.note != ''), 0) AS notes,
+    COUNT(DISTINCT h.item_id) AS articles FROM highlights h JOIN items i ON i.id = h.item_id WHERE i.user_id = ?`).get(req.user.id);
   return highlightsPage({ side: sidebar(req, 'highlights'), rows, q, notesOnly, totals });
 }
 
-function exportItems() {
-  const highlights = Map.groupBy(
-    db.prepare('SELECT item_id, quote, note, created_at FROM highlights ORDER BY id').all(), (h) => h.item_id,
-  );
-  return db.prepare('SELECT * FROM items ORDER BY created_at DESC, id DESC').all().map((item) => ({
+function exportItems(userId) {
+  const highlights = Map.groupBy(db.prepare(`SELECT h.item_id, h.quote, h.note, h.created_at FROM highlights h
+    JOIN items i ON i.id = h.item_id WHERE i.user_id = ? ORDER BY h.id`).all(userId), (h) => h.item_id);
+  return db.prepare('SELECT * FROM items WHERE user_id = ? ORDER BY created_at DESC, id DESC').all(userId).map(({ user_id, ...item }) => ({
     ...item, highlights: (highlights.get(item.id) ?? []).map(({ item_id, ...rest }) => rest),
   }));
 }
@@ -413,18 +477,30 @@ const SAVED = {
   key: 'Claude API key saved.',
   'key-removed': 'Claude API key removed.',
 };
-const settings = async (req, result, token, error) => settingsPage({
-  account: {
-    error,
-    notice: SAVED[new URL(req.url, 'http://localhost').searchParams.get('saved')],
-    passwordFrom: setting('password') ? 'app' : 'env',
-    keyFrom: setting('anthropic_key') ? 'app' : ENV_KEY ? 'env' : '',
-    keyEnd: (setting('anthropic_key') || ENV_KEY).slice(-4),
-  },
-  side: sidebar(req, 'settings'), origin: originOf(req), result, token, backups: backupNames(), update: await updateState(),
-  cert: CERT && { expires: CERT.expires.toISOString(), days: certDaysLeft() },
-  tokens: db.prepare('SELECT id, name, created_at, used_at FROM tokens ORDER BY id DESC').all(), storage: await storageUsed(), version: VERSION,
-});
+// extra: an import's result, a new token or invite link (shown once), or why a form was refused.
+const settings = async (req, { result, token, invite, error } = {}) => {
+  const { user } = req;
+  return settingsPage({
+    account: {
+      error,
+      name: user.name,
+      notice: SAVED[new URL(req.url, 'http://localhost').searchParams.get('saved')],
+      keyFrom: user.api_key ? 'app' : keyFor(user) ? 'env' : '',
+      keyEnd: keyFor(user).slice(-4),
+    },
+    side: sidebar(req, 'settings'), origin: originOf(req), result, token, version: VERSION,
+    tokens: db.prepare('SELECT id, name, created_at, used_at FROM tokens WHERE user_id = ? ORDER BY id DESC').all(user.id),
+    // Only the admin sees the server and everyone's accounts.
+    ...(user.admin && {
+      admin: true, me: user.id, invite, backups: backupNames(), update: await updateState(), storage: await storageUsed(),
+      cert: CERT && { expires: CERT.expires.toISOString(), days: certDaysLeft() },
+      users: db.prepare(`SELECT id, name, admin, created_at, (SELECT COUNT(*) FROM items WHERE user_id = users.id) AS items
+        FROM users ORDER BY id`).all(),
+      invites: db.prepare('SELECT id, created_at, expires_at FROM invites WHERE expires_at > ? ORDER BY id')
+        .all(new Date().toISOString()),
+    }),
+  });
+};
 
 // ---- New releases on GitHub ----
 // The app only checks and offers. update.sh on the server does the installing, and only of a release tag
@@ -468,6 +544,8 @@ async function updateState() {
     ready: age < 3 * 60_000,
     pending: ['install-request', 'working'].some((name) => existsSync(file(name))),
     message: await readFile(file('status.txt'), 'utf8').catch(() => ''),
+    // The end of what update.sh is doing, so the page can show it as it happens.
+    log: (await readFile(file('build.log'), 'utf8').catch(() => '')).trimEnd().split('\n').slice(-40).join('\n'),
     version: VERSION,
     repo: REPO,
     release,
@@ -508,34 +586,52 @@ const store = (name, value) => (value
   ? db.prepare('INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value').run(name, value)
   : db.prepare('DELETE FROM settings WHERE name = ?').run(name));
 
-// A password set in the app is kept only as a scrypt hash.
+// ---- Accounts ----
+// Passwords are kept only as scrypt hashes.
 function hashPassword(password) {
   const salt = crypto.randomBytes(16);
   return `${salt.toString('hex')}:${crypto.scryptSync(password, salt, 32).toString('hex')}`;
 }
-function checkPassword(password) {
-  const stored = setting('password');
-  if (!stored) return Boolean(ENV_PASSWORD) && same(password, ENV_PASSWORD);
-  const [salt, hash] = stored.split(':');
-  return crypto.timingSafeEqual(crypto.scryptSync(String(password ?? ''), Buffer.from(salt, 'hex'), 32), Buffer.from(hash, 'hex'));
+// Checked against a made-up hash when there is no such user, so a wrong username takes as long as a wrong password.
+const NOBODY = hashPassword(crypto.randomUUID());
+function passwordMatches(stored, password) {
+  const [salt, hash] = (stored || NOBODY).split(':');
+  const match = crypto.timingSafeEqual(crypto.scryptSync(String(password ?? ''), Buffer.from(salt, 'hex'), 32), Buffer.from(hash, 'hex'));
+  return match && Boolean(stored);
 }
 const passwordProblem = (password = '', confirm = '') => (password.length < 8 ? 'Use at least 8 characters for the password.'
   : password.length > 200 ? 'Use at most 200 characters for the password.'
     : password !== confirm ? "The two passwords don't match." : '');
 const validKey = (key) => /^sk-ant-[\w-]{20,300}$/.test(key);
-const needsSetup = () => !setting('password') && !ENV_PASSWORD;
-// Changing the password changes this, which signs out every other browser.
-const session = () => crypto.createHmac('sha256', setting('password') || ENV_PASSWORD).update('read-later-session').digest('hex');
-const signedIn = (req) => ({
-  'Set-Cookie': `session=${session()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${isHttps(req) ? '; Secure' : ''}`,
-});
-// ponytail: the Anthropic SDK reads this variable, so a key saved in the app reaches it this way.
-function applyKey() {
-  const key = setting('anthropic_key') || ENV_KEY;
-  if (key) process.env.ANTHROPIC_API_KEY = key;
-  else delete process.env.ANTHROPIC_API_KEY;
+const KEY_PROBLEM = "That doesn't look like a Claude API key. They start with sk-ant-.";
+const findUser = (name) => db.prepare('SELECT * FROM users WHERE name = ?').get(String(name ?? '').trim());
+// What's wrong with a new account's form, if anything.
+function accountProblem({ name, password, confirm, key }) {
+  if (!/^[\w.-]{2,40}$/.test(String(name ?? '').trim())) return 'Use 2 to 40 letters, numbers, dots, dashes or underscores for the username.';
+  if (findUser(name)) return 'That username is taken.';
+  const k = String(key ?? '').trim();
+  return passwordProblem(String(password ?? ''), String(confirm ?? '')) || (k && !validKey(k) && KEY_PROBLEM) || '';
 }
-applyKey();
+const createUser = ({ name, password, key, admin }) => Number(db.prepare(
+  'INSERT INTO users (name, password, admin, api_key, created_at) VALUES (?, ?, ?, ?, ?)',
+).run(String(name).trim(), password, admin ? 1 : 0, String(key ?? '').trim(), new Date().toISOString()).lastInsertRowid);
+// Only these fields of a sign-up form are used, so nobody can post their way to admin.
+const newAccount = (form, admin) => createUser({ name: form.name, key: form.key, password: hashPassword(String(form.password)), admin });
+
+// Before 1.8 there was one password. It becomes the "admin" account, which keeps everything saved so far.
+if (!db.prepare('SELECT 1 FROM users').get() && (setting('password') || ENV_PASSWORD)) {
+  createUser({ name: 'admin', password: setting('password') || hashPassword(ENV_PASSWORD), key: setting('anthropic_key'), admin: 1 });
+  store('password', '');
+  store('anthropic_key', '');
+}
+const needsSetup = () => !db.prepare('SELECT 1 FROM users').get();
+
+// Each browser gets its own random session. Only its hash is stored, so the database can't be used to sign in.
+function startSession(req, userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  db.prepare('INSERT INTO sessions (hash, user_id, created_at) VALUES (?, ?, ?)').run(tokenHash(token), userId, new Date().toISOString());
+  return { 'Set-Cookie': `session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${isHttps(req) ? '; Secure' : ''}` };
+}
 // Setup needs this code from the server's log, so a stranger can't claim a new install before you do.
 const SETUP_CODE = crypto.randomBytes(6).toString('hex');
 
@@ -621,8 +717,9 @@ async function handle(req, res) {
   if (pathname.startsWith('/api/')) {
     if (blocked(ip)) return json(res, 429, { error: 'Too many failed attempts. Wait 15 minutes.' });
     const key = req.headers.authorization?.match(/^Bearer (shelf_[\w-]{43})$/)?.[1];
-    const token = key && db.prepare('SELECT id FROM tokens WHERE hash = ?').get(tokenHash(key));
-    if (!token) {
+    const token = key && db.prepare('SELECT id, user_id FROM tokens WHERE hash = ?').get(tokenHash(key));
+    const user = token && getUser(token.user_id);
+    if (!user) {
       fail(ip);
       return json(res, 401, { error: 'That access token is not valid. Create a new one in Settings.' });
     }
@@ -630,7 +727,7 @@ async function handle(req, res) {
     if (pathname === '/api/ping') return json(res, 200, { ok: true });
     if (pathname === '/api/save' && req.method === 'POST') {
       try {
-        const id = await save(await readBody(req));
+        const id = await save(user, await readBody(req));
         const { title, state, error } = getItem(id);
         return json(res, 200, { id, title, state, error });
       } catch (err) {
@@ -644,52 +741,76 @@ async function handle(req, res) {
     return send(res, 403, messagePage('Not allowed', 'That request came from another website, so it was ignored.'));
   }
 
+  const slowDown = () => send(res, 429, messagePage('Slow down', 'Too many failed attempts. Wait 15 minutes.'));
+  // The first account is the admin, made here.
   if (needsSetup()) {
     if (pathname !== '/setup') return redirect(res, '/setup');
     if (req.method !== 'POST') return send(res, 200, setupPage());
-    if (blocked(ip)) return send(res, 429, messagePage('Slow down', 'Too many failed attempts. Wait 15 minutes.'));
+    if (blocked(ip)) return slowDown();
     const form = await readBody(req);
     if (!same(String(form.code ?? '').trim().toLowerCase(), SETUP_CODE)) {
       fail(ip);
       return send(res, 401, setupPage("That setup code isn't right. Check the server's log for the current one."));
     }
-    const key = String(form.key ?? '').trim();
-    const problem = passwordProblem(form.password, form.confirm)
-      || (key && !validKey(key) && "That doesn't look like a Claude API key. They start with sk-ant-.");
+    const problem = accountProblem(form);
     if (problem) return send(res, 400, setupPage(problem));
-    store('password', hashPassword(form.password));
-    store('anthropic_key', key);
-    applyKey();
-    return redirect(res, '/', signedIn(req));
+    return redirect(res, '/', startSession(req, newAccount(form, true)));
   }
   if (pathname === '/setup') return redirect(res, '/');
+
+  // Everyone else joins with a one-time invite link from the admin.
+  const join = pathname.match(/^\/join\/([\w-]{43})$/);
+  if (join) {
+    if (blocked(ip)) return slowDown();
+    const hash = tokenHash(join[1]);
+    if (!db.prepare('SELECT 1 FROM invites WHERE hash = ? AND expires_at > ?').get(hash, new Date().toISOString())) {
+      fail(ip);
+      return send(res, 404, messagePage('This invite has run out',
+        'It has been used, cancelled or is more than 7 days old. Ask for a new one.', '/login'));
+    }
+    if (req.method !== 'POST') return send(res, 200, joinPage());
+    const form = await readBody(req);
+    const problem = accountProblem(form);
+    if (problem) return send(res, 400, joinPage(problem));
+    // Deleted first, so two people can't both use the same link.
+    if (!db.prepare('DELETE FROM invites WHERE hash = ?').run(hash).changes) return redirect(res, req.url);
+    return redirect(res, '/', startSession(req, newAccount(form, false)));
+  }
 
   // Printable ASCII only: browsers drop tabs from addresses, turning "/<tab>/host" into "//host".
   const next = (value) => (/^\/(?!\/)[!-\[\]-~]*$/.test(value || '') ? value : '/');
   if (pathname === '/login') {
     if (req.method !== 'POST') return send(res, 200, loginPage(false, next(url.searchParams.get('next'))));
-    if (blocked(ip)) return send(res, 429, messagePage('Slow down', 'Too many failed attempts. Wait 15 minutes.'));
+    if (blocked(ip)) return slowDown();
     const form = await readBody(req);
-    if (!checkPassword(form.password)) {
+    const user = findUser(form.name);
+    if (!passwordMatches(user?.password, form.password)) {
       fail(ip);
-      return send(res, 401, loginPage(true, next(form.next)));
+      return send(res, 401, loginPage(true, next(form.next), String(form.name ?? '')));
     }
-    return redirect(res, next(form.next), signedIn(req));
+    return redirect(res, next(form.next), startSession(req, user.id));
   }
 
   // SameSite=Lax keeps this cookie off cross-site POSTs, which covers CSRF.
-  const cookie = req.headers.cookie?.match(/(?:^|;\s*)session=([a-f0-9]+)/)?.[1];
-  if (!cookie || !same(cookie, session())) return redirect(res, `/login?next=${encodeURIComponent(req.url)}`);
+  const cookie = req.headers.cookie?.match(/(?:^|;\s*)session=([a-f0-9]{64})(?:;|$)/)?.[1];
+  req.user = cookie && db.prepare('SELECT users.* FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.hash = ?')
+    .get(tokenHash(cookie));
+  if (!req.user) return redirect(res, `/login?next=${encodeURIComponent(req.url)}`);
+  const { user } = req;
+  // The server, its updates, the whole database and everyone's accounts.
+  if (/^\/(update(\/\w+)?|backup|invites(\/.*)?|users(\/.*)?)$/.test(pathname) && !user.admin) {
+    return send(res, 403, messagePage('Not allowed', 'Only the admin can do that.'));
+  }
 
   if (req.method === 'GET') {
     if (pathname === '/') return send(res, 200, list(req, url.searchParams));
     if (pathname === '/highlights') return send(res, 200, highlightList(req, url.searchParams));
     if (pathname === '/settings') return send(res, 200, await settings(req));
     const download = (name, body, type) => send(res, 200, body, type, { 'Content-Disposition': 'attachment; filename="' + name + '"' });
-    if (pathname === '/export.json') return download('shelf.json', JSON.stringify(exportItems(), null, 2), 'application/json');
-    if (pathname === '/export.md') return download('shelf.md', markdown(exportItems()), 'text/markdown; charset=utf-8');
+    if (pathname === '/export.json') return download('shelf.json', JSON.stringify(exportItems(user.id), null, 2), 'application/json');
+    if (pathname === '/export.md') return download('shelf.md', markdown(exportItems(user.id)), 'text/markdown; charset=utf-8');
     if (pathname === '/highlights.md') {
-      return download('shelf-highlights.md', markdown(exportItems().filter((i) => i.highlights.length)), 'text/markdown; charset=utf-8');
+      return download('shelf-highlights.md', markdown(exportItems(user.id).filter((i) => i.highlights.length)), 'text/markdown; charset=utf-8');
     }
     if (pathname === '/backup') {
       const copy = path.join(DATA_DIR, 'backup-' + crypto.randomUUID() + '.db');
@@ -702,13 +823,18 @@ async function handle(req, res) {
     }
     const thumb = pathname.match(/^\/thumb\/(\d+)$/);
     if (thumb) {
-      const picture = await readFile(thumbFile(thumb[1])).catch(() => null);
+      const picture = owned(Number(thumb[1]), user) && await readFile(thumbFile(thumb[1])).catch(() => null);
       if (!picture) return send(res, 404, 'No picture.', 'text/plain');
       return send(res, 200, picture, 'image/jpeg', { 'Cache-Control': 'private, max-age=86400' });
     }
     if (pathname === '/import') return redirect(res, '/settings#import');
     if (pathname === '/extension') return redirect(res, '/settings#saving');
     if (pathname === '/update') return send(res, 200, updatePage({ side: sidebar(req, 'settings'), ...await updateState() }));
+    // Polled by the update page while an update runs.
+    if (pathname === '/update/progress') {
+      const { pending, message, log } = await updateState();
+      return json(res, 200, { pending, message, log, version: VERSION });
+    }
     if (pathname === '/extension.zip') {
       // Zipped when the image is built, so it always matches the running version.
       const zip = await readFile(new URL('./extension.zip', import.meta.url)).catch(() => null);
@@ -720,18 +846,19 @@ async function handle(req, res) {
     if (pathname === '/save') {
       // Android's share sheet often puts the link in "text" rather than "url".
       const shared = ['url', 'text', 'title'].map((k) => url.searchParams.get(k) || '').join(' ');
-      return send(res, 200, savePage(shared.match(/https?:\/\/\S+/)?.[0] || '', allTags()));
+      return send(res, 200, savePage(shared.match(/https?:\/\/\S+/)?.[0] || '', allTags(user.id)));
     }
   }
   if (req.method === 'POST' && pathname === '/add') {
     try {
-      return redirect(res, `/items/${await save(await readBody(req))}`);
+      return redirect(res, `/items/${await save(user, await readBody(req))}`);
     } catch (err) {
       return send(res, 400, messagePage('Not saved', err.message));
     }
   }
 
   if (req.method === 'POST' && pathname === '/logout') {
+    db.prepare('DELETE FROM sessions WHERE hash = ?').run(tokenHash(cookie));
     return redirect(res, '/login', { 'Set-Cookie': 'session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' });
   }
 
@@ -739,44 +866,64 @@ async function handle(req, res) {
   if (highlight) {
     const [, id, verb] = highlight;
     const { note } = await readBody(req);
-    if (verb === 'delete') db.prepare('DELETE FROM highlights WHERE id = ?').run(Number(id));
-    else db.prepare('UPDATE highlights SET note = ? WHERE id = ?').run(String(note ?? '').trim().slice(0, 5000), Number(id));
+    const mine = 'AND item_id IN (SELECT id FROM items WHERE user_id = ?)';
+    if (verb === 'delete') db.prepare(`DELETE FROM highlights WHERE id = ? ${mine}`).run(Number(id), user.id);
+    else db.prepare(`UPDATE highlights SET note = ? WHERE id = ? ${mine}`).run(String(note ?? '').trim().slice(0, 5000), Number(id), user.id);
     return redirect(res, '/highlights');
   }
 
   if (req.method === 'POST' && pathname === '/password') {
-    if (blocked(ip)) return send(res, 429, messagePage('Slow down', 'Too many failed attempts. Wait 15 minutes.'));
+    if (blocked(ip)) return slowDown();
     const form = await readBody(req);
-    if (!checkPassword(form.current)) {
+    if (!passwordMatches(user.password, form.current)) {
       fail(ip);
-      return send(res, 400, await settings(req, undefined, undefined, 'Your current password was wrong, so nothing changed.'));
+      return send(res, 400, await settings(req, { error: 'Your current password was wrong, so nothing changed.' }));
     }
     const problem = passwordProblem(form.password, form.confirm);
-    if (problem) return send(res, 400, await settings(req, undefined, undefined, problem));
-    store('password', hashPassword(form.password));
-    return redirect(res, '/settings?saved=password#account', signedIn(req));
+    if (problem) return send(res, 400, await settings(req, { error: problem }));
+    db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashPassword(form.password), user.id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id); // signs out every other browser
+    return redirect(res, '/settings?saved=password#account', startSession(req, user.id));
   }
   if (req.method === 'POST' && pathname === '/apikey') {
     const form = await readBody(req);
     const key = form.remove ? '' : String(form.key ?? '').trim();
-    if (!form.remove && !validKey(key)) {
-      return send(res, 400, await settings(req, undefined, undefined, "That doesn't look like a Claude API key. They start with sk-ant-."));
-    }
-    store('anthropic_key', key);
-    applyKey();
+    if (!form.remove && !validKey(key)) return send(res, 400, await settings(req, { error: KEY_PROBLEM }));
+    db.prepare('UPDATE users SET api_key = ? WHERE id = ?').run(key, user.id);
     return redirect(res, `/settings?saved=${key ? 'key' : 'key-removed'}#account`);
   }
   if (req.method === 'POST' && pathname === '/tokens') {
     const name = String((await readBody(req)).name ?? '').trim().slice(0, 60) || 'Unnamed';
     // Shown on this one page only: just its hash is kept.
     const key = `shelf_${crypto.randomBytes(32).toString('base64url')}`;
-    db.prepare('INSERT INTO tokens (name, hash, created_at) VALUES (?, ?, ?)').run(name, tokenHash(key), new Date().toISOString());
-    return send(res, 200, await settings(req, undefined, key));
+    db.prepare('INSERT INTO tokens (user_id, name, hash, created_at) VALUES (?, ?, ?, ?)')
+      .run(user.id, name, tokenHash(key), new Date().toISOString());
+    return send(res, 200, await settings(req, { token: key }));
   }
   const revoke = req.method === 'POST' && pathname.match(/^\/tokens\/(\d+)\/delete$/);
   if (revoke) {
-    db.prepare('DELETE FROM tokens WHERE id = ?').run(Number(revoke[1]));
+    db.prepare('DELETE FROM tokens WHERE id = ? AND user_id = ?').run(Number(revoke[1]), user.id);
     return redirect(res, '/settings#tokens');
+  }
+
+  // Admin only, checked above.
+  if (req.method === 'POST' && pathname === '/invites') {
+    // Shown on this one page only: just its hash is kept.
+    const invite = crypto.randomBytes(32).toString('base64url');
+    db.prepare('INSERT INTO invites (hash, created_at, expires_at) VALUES (?, ?, ?)')
+      .run(tokenHash(invite), new Date().toISOString(), new Date(Date.now() + 7 * 86_400_000).toISOString());
+    return send(res, 200, await settings(req, { invite: `${originOf(req)}/join/${invite}` }));
+  }
+  const cancel = req.method === 'POST' && pathname.match(/^\/invites\/(\d+)\/delete$/);
+  if (cancel) {
+    db.prepare('DELETE FROM invites WHERE id = ?').run(Number(cancel[1]));
+    return redirect(res, '/settings#users');
+  }
+  const removing = req.method === 'POST' && pathname.match(/^\/users\/(\d+)\/delete$/);
+  if (removing) {
+    if (Number(removing[1]) === user.id) return send(res, 400, messagePage('Not removed', "You can't remove your own account.", '/settings#users'));
+    removeUser(Number(removing[1]));
+    return redirect(res, '/settings#users');
   }
 
   if (req.method === 'POST' && pathname === '/bulk') {
@@ -784,14 +931,14 @@ async function handle(req, res) {
     const [action, one] = String(form.do ?? '').split(':');
     const ids = one ? [Number(one)]
       : Object.keys(form).filter((k) => /^sel-\d+$/.test(k)).map((k) => Number(k.slice(4)));
-    bulk(action, ids);
+    bulk(user, action, ids);
     return redirect(res, next(form.back));
   }
   if (req.method === 'POST' && pathname === '/import') {
     try {
       const { file } = await readBody(req);
       if (typeof file?.text !== 'function') throw new Error('Choose a CSV file to import.');
-      return send(res, 200, await settings(req, importBookmarks(await file.text())));
+      return send(res, 200, await settings(req, { result: importBookmarks(user, await file.text()) }));
     } catch (err) {
       return send(res, err.status || 400, messagePage('Not imported', err.message, '/settings#import'));
     }
@@ -802,7 +949,7 @@ async function handle(req, res) {
     await checkForRelease();
     return redirect(res, next(back));
   }
-  // Signing in is enough: all this can do is install the latest release from your own repository.
+  // All this can do is install the latest release from your own repository.
   if (req.method === 'POST' && pathname === '/update') {
     const refuse = (status, why) => send(res, status, messagePage('Not updated', why, '/update'));
     const state = await updateState();
@@ -817,7 +964,7 @@ async function handle(req, res) {
   }
 
   const [, id, verb] = pathname.match(/^\/items\/(\d+)(?:\/(\w+))?$/) || [];
-  const item = id && getItem(Number(id));
+  const item = id && owned(Number(id), user);
   if (!item) return send(res, 404, messagePage('Not found', 'There is nothing at this address.'));
   if (req.method === 'GET' && !verb) return send(res, 200, reader(item));
   if (req.method !== 'POST') return send(res, 405, messagePage('Not allowed', 'Use the buttons on the item.'));
@@ -827,7 +974,7 @@ async function handle(req, res) {
   switch (verb) {
     case 'summarise':
       try {
-        update(item.id, { summary: await summarise(item.title, item.text) });
+        update(item.id, { summary: await summarise(item.title, item.text, keyFor(user)) });
       } catch (err) {
         return send(res, 502, messagePage('Could not summarise', err.message, back));
       }
