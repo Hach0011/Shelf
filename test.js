@@ -168,9 +168,21 @@ test('accounts: set up, invite someone, keep reading lists apart', async (t) => 
   assert.equal((await go('/invites', {}, guest)).status, 403);
   assert.match(await (await go('/', null, guest)).text(), /Test article/);
 
-  // Removing someone removes everything of theirs.
+  // The admin can share their key without the other person seeing any of it.
+  await go('/apikey', { key: setup.key }, cookie);
   const settingsPage = await (await go('/settings', null, cookie)).text();
   const guestId = settingsPage.match(/action="\/users\/(\d+)\/delete"/)[1];
+  assert.match(await (await go('/settings', null, guest)).text(), /Not set, so summaries/, 'not shared until the admin says so');
+  assert.equal((await go(`/users/${guestId}/share`, { share: '1' }, guest)).status, 403, 'only the admin shares their key');
+  assert.equal((await go(`/users/${guestId}/share`, { share: '1' }, cookie)).status, 303);
+  assert.match(await (await go('/settings', null, cookie)).text(), /Uses your key[\s\S]*Stop sharing key/);
+  const guestSettings = await (await go('/settings', null, guest)).text();
+  assert.match(guestSettings, /The admin shares their key with you/);
+  assert.doesNotMatch(guestSettings, /ghij|sk-ant-test/, "none of the admin's key reaches them");
+  await go(`/users/${guestId}/share`, { share: '0' }, cookie);
+  assert.match(await (await go('/settings', null, guest)).text(), /Not set, so summaries/, 'sharing can be stopped');
+
+  // Removing someone removes everything of theirs.
   assert.doesNotMatch(settingsPage, /action="\/users\/1\/delete"/, "the admin can't remove themself");
   assert.equal((await go(`/users/${guestId}/delete`, {}, cookie)).status, 303);
   assert.match((await go('/', null, guest)).headers.get('location'), /^\/login/, 'their sessions end');
@@ -410,7 +422,7 @@ test('server: sign in, save, read, summarise, organise, delete', async (t) => {
 
   assert.equal((await post('/update/check', { back: '/update' })).headers.get('location'), '/update');
   assert.match(await get('/'), /Shelf v99\.0\.0 is available/, 'a banner shows on every page');
-  assert.match(await get('/settings'), /v99\.0\.0 is available\. Checked just now/);
+  assert.match(await get('/settings'), /Shelf v99\.0\.0 is ready to install<\/b>\s*<p>Lots &lt;b&gt;new&lt;\/b&gt;<\/p>[\s\S]*Checked just now/);
   assert.match(await get('/update'), /Lots &lt;b&gt;new&lt;\/b&gt;[\s\S]*set up on this server yet/, 'release notes are shown as text');
   assert.equal((await post('/update')).status, 409, 'nothing is accepted without an updater');
   await writeFile(path.join(dir, 'alive'), '');

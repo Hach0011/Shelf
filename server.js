@@ -78,6 +78,7 @@ db.exec(`
     password TEXT NOT NULL,
     admin INTEGER NOT NULL DEFAULT 0,
     api_key TEXT NOT NULL DEFAULT '',
+    shared_key INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS sessions (
@@ -111,6 +112,9 @@ for (const [name, type] of [['note', "TEXT NOT NULL DEFAULT ''"], ['image', "TEX
 if (!db.prepare("SELECT 1 FROM pragma_table_info('tokens') WHERE name = 'user_id'").get()) {
   db.exec('ALTER TABLE tokens ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1');
 }
+if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'shared_key'").get()) {
+  db.exec('ALTER TABLE users ADD COLUMN shared_key INTEGER NOT NULL DEFAULT 0');
+}
 // Before 1.8 there was one reading list, with each link saved once. Now each person has their own, so the
 // table is rebuilt to allow a link once per person. Everything saved so far goes to the first account.
 if (db.prepare("SELECT sql FROM sqlite_master WHERE name = 'items'").get().sql.includes('url TEXT NOT NULL UNIQUE')) {
@@ -134,7 +138,12 @@ const owned = (id, user) => {
 };
 const getUser = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
 // Everyone uses their own Claude key. The admin can also use the one in .env.
-const keyFor = (user) => user?.api_key || (user?.admin ? ENV_KEY : '');
+// Someone's own key wins. Otherwise the admin's, if they're the admin or the admin shares it with them.
+const adminKey = () => {
+  const admin = db.prepare('SELECT api_key FROM users WHERE admin = 1 ORDER BY id LIMIT 1').get();
+  return admin ? admin.api_key || ENV_KEY : '';
+};
+const keyFor = (user) => user?.api_key || (user?.admin || user?.shared_key ? adminKey() : '');
 const keyOf = (item) => keyFor(getUser(item.user_id));
 // Column names come from this file only, never from a request.
 const update = (id, fields) => db.prepare(
@@ -485,8 +494,9 @@ const settings = async (req, { result, token, invite, error } = {}) => {
       error,
       name: user.name,
       notice: SAVED[new URL(req.url, 'http://localhost').searchParams.get('saved')],
-      keyFrom: user.api_key ? 'app' : keyFor(user) ? 'env' : '',
-      keyEnd: keyFor(user).slice(-4),
+      keyFrom: user.api_key ? 'app' : !keyFor(user) ? '' : user.admin ? 'env' : 'shared',
+      // A shared key stays hidden from the people it's shared with, even its last characters.
+      keyEnd: user.api_key || user.admin ? keyFor(user).slice(-4) : '',
     },
     side: sidebar(req, 'settings'), origin: originOf(req), result, token, version: VERSION,
     tokens: db.prepare('SELECT id, name, created_at, used_at FROM tokens WHERE user_id = ? ORDER BY id DESC').all(user.id),
@@ -494,7 +504,8 @@ const settings = async (req, { result, token, invite, error } = {}) => {
     ...(user.admin && {
       admin: true, me: user.id, invite, backups: backupNames(), update: await updateState(), storage: await storageUsed(),
       cert: CERT && { expires: CERT.expires.toISOString(), days: certDaysLeft() },
-      users: db.prepare(`SELECT id, name, admin, created_at, (SELECT COUNT(*) FROM items WHERE user_id = users.id) AS items
+      users: db.prepare(`SELECT id, name, admin, shared_key, api_key != '' AS own_key, created_at,
+        (SELECT COUNT(*) FROM items WHERE user_id = users.id) AS items
         FROM users ORDER BY id`).all(),
       invites: db.prepare('SELECT id, created_at, expires_at FROM invites WHERE expires_at > ? ORDER BY id')
         .all(new Date().toISOString()),
@@ -917,6 +928,11 @@ async function handle(req, res) {
   const cancel = req.method === 'POST' && pathname.match(/^\/invites\/(\d+)\/delete$/);
   if (cancel) {
     db.prepare('DELETE FROM invites WHERE id = ?').run(Number(cancel[1]));
+    return redirect(res, '/settings#users');
+  }
+  const sharing = req.method === 'POST' && pathname.match(/^\/users\/(\d+)\/share$/);
+  if (sharing) {
+    db.prepare('UPDATE users SET shared_key = ? WHERE id = ? AND admin = 0').run((await readBody(req)).share === '1' ? 1 : 0, Number(sharing[1]));
     return redirect(res, '/settings#users');
   }
   const removing = req.method === 'POST' && pathname.match(/^\/users\/(\d+)\/delete$/);

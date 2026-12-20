@@ -240,6 +240,15 @@ section > .sub { margin: 0 0 12px; }
 label.setting { flex-wrap: nowrap; }
 label.setting > div:first-child { flex: 1; }
 .setting .buttons .btn, .setting .buttons button { min-height: 40px; padding: 0 14px; border-radius: 8px; font-size: 13px; }
+/* A new release, set apart from the plain rows around it. */
+.setting.update-ready { margin: 8px 0; padding: 18px 20px; border: 1px solid var(--accent); border-radius: 12px; background: var(--accent-soft); }
+.update-ready b { display: block; margin-bottom: 2px; font-size: 17px; }
+.update-ready p.new { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 8px; padding: 3px 10px; border-radius: 999px;
+  background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 600; }
+.update-ready .new svg { width: 14px; height: 14px; }
+.update-ready p:not(.new) { color: var(--fg2); }
+.update-ready p:last-child { color: var(--muted); }
+.update-ready .buttons .btn { min-height: 44px; padding: 0 20px; font-size: 14px; font-weight: 600; }
 .bookmarklet { display: inline-flex; align-items: center; min-height: 40px; padding: 0 14px; border: 1px dashed var(--accent);
   border-radius: 8px; color: var(--accent-fg); text-decoration: none; font-size: 13px; font-weight: 600; }
 .token { overflow-wrap: anywhere; font-size: 12px; user-select: all; }
