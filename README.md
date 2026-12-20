@@ -59,7 +59,8 @@ install an extension for you.
 5. Open the extension's **Options**, enter your `https://` address and the token, then **Connect**.
 
 Click the icon (or press Alt+Shift+S) to save the current page. It sends the page as you see it,
-so articles behind a login still save. Right-click any link to save it without opening it.
+so articles behind a login still save. The popup then lets you add tags or mark it a favourite. Right-click
+a link or a page to save it without opening the popup; the menu can be turned off in the extension's options.
 
 The extension never holds your password. Its token can only save links, is stored on the server as a hash,
 and can be revoked in Settings. It only connects over HTTPS (or to `localhost`), and it removes form fields

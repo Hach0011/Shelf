@@ -2,19 +2,71 @@
 <html lang="en-AU">
 <head>
 <meta charset="utf-8">
-<style>
-  body { width: 18rem; margin: 0; padding: .75rem; font: 14px/1.4 system-ui, sans-serif; }
-  input, button { box-sizing: border-box; width: 100%; font: inherit; padding: .5rem; margin-top: .5rem; }
-  #status { min-height: 1.4em; margin: .5rem 0 0; }
-</style>
+<title>Shelf</title>
+<link rel="stylesheet" href="ext.css">
 </head>
-<body>
-  <form id="form">
-    <input id="tags" placeholder="Tags, comma separated (optional)" aria-label="Tags" autofocus>
-    <button id="save">Save this page</button>
-  </form>
-  <p id="status" role="status"></p>
-  <a id="options" href="#">Options</a>
+<body class="popup">
+  <div class="top">
+    <img src="icon.png" width="22" height="22" alt="">
+    <b>Shelf</b>
+    <button class="icon-btn" id="options" aria-label="Extension settings" title="Extension settings">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+    </button>
+  </div>
+
+  <div class="body" id="saving">
+    <div class="status" role="status">
+      <svg class="spin" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2f5bd3" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"/></svg>
+      Saving and fetching the article…
+    </div>
+    <div class="card"><b data-title></b><small data-site></small></div>
+    <div class="placeholder" aria-hidden="true"></div>
+  </div>
+
+  <div class="body" id="saved" hidden>
+    <div class="status good" role="status" id="saved-status">
+      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#2e8063"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Saved to your reading list</span>
+    </div>
+    <div class="card">
+      <b data-title></b><small id="meta"></small>
+      <div class="bar" id="bar" hidden><progress max="100" id="progress"></progress><span id="read"></span></div>
+    </div>
+    <form class="field" id="tag-form">
+      <label for="tag">Tags</label>
+      <div class="tagbox"><span id="tags" hidden></span><input id="tag" placeholder="Add a tag" autocomplete="off"></div>
+    </form>
+    <div class="row">
+      <button class="btn" id="favourite" aria-pressed="false">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z"/></svg>
+        Favourite
+      </button>
+      <a class="btn primary" id="open" target="_blank">Read in Shelf</a>
+    </div>
+  </div>
+
+  <div class="body empty" id="cant" hidden>
+    <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#62646b" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M4.9 4.9l14.2 14.2"/></svg>
+    <h1>Nothing to save here</h1>
+    <p>Browser pages, new tabs and local files can't be saved. Open an article on the web and try again.</p>
+  </div>
+
+  <div class="body" id="failed" hidden>
+    <div class="alert" role="alert">
+      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#b4432f"/><path d="M12 7v6M12 16.5v.5" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>
+      <div><h1 id="fail-title"></h1><p id="fail-text"></p></div>
+    </div>
+    <div class="row">
+      <button class="btn" id="settings">Check settings</button>
+      <button class="btn primary" id="retry">Try again now</button>
+    </div>
+  </div>
+
+  <div class="body setup" id="setup" hidden>
+    <div><h1>Connect to your Shelf</h1>
+    <p>Make an access token in Shelf under Settings › Access tokens, then add it with your server's address in the extension's options.</p></div>
+    <button class="btn primary" id="connect">Open options</button>
+  </div>
   <script type="module" src="popup.js"></script>
 </body>
 </html>

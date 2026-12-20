@@ -316,13 +316,15 @@ function importBookmarks(user, csv) {
   return counts;
 }
 
+// Returns [id, saved before]. Saving again keeps the item and adds any new tags.
 async function save(user, { url, html: pageHtml, title, tags, favourite }) {
   const link = normaliseUrl(url);
   const video = isInstagram(link);
   let item = db.prepare('SELECT * FROM items WHERE user_id = ? AND url = ?').get(user.id, link);
+  const before = Boolean(item);
   if (item) {
     update(item.id, { status: 'unread', tags: parseTags(`${item.tags},${tags ?? ''}`), ...(favourite && { favourite: 1 }) });
-    if (item.state === 'processing' || (item.state === 'ready' && (video || !pageHtml))) return item.id;
+    if (item.state === 'processing' || (item.state === 'ready' && (video || !pageHtml))) return [item.id, before];
   } else {
     item = {
       id: insert({
@@ -342,7 +344,7 @@ async function save(user, { url, html: pageHtml, title, tags, favourite }) {
     await loadArticle(item.id, pageHtml);
     queueThumb(item.id);
   }
-  return item.id;
+  return [item.id, before];
 }
 
 function remove(id) {
@@ -740,9 +742,10 @@ async function handle(req, res) {
     if (pathname === '/api/ping') return json(res, 200, { ok: true });
     if (pathname === '/api/save' && req.method === 'POST') {
       try {
-        const id = await save(user, await readBody(req));
-        const { title, state, error } = getItem(id);
-        return json(res, 200, { id, title, state, error });
+        const [id, before] = await save(user, await readBody(req));
+        // Only what the popup shows about the page just saved: a token still can't list anything.
+        const { title, site, words, tags, favourite, progress, created_at, state, error } = getItem(id);
+        return json(res, 200, { id, before, title, site, words, tags, favourite, progress, created_at, state, error });
       } catch (err) {
         return json(res, err.status || 400, { error: err.message });
       }
@@ -870,7 +873,7 @@ async function handle(req, res) {
   }
   if (req.method === 'POST' && pathname === '/add') {
     try {
-      return redirect(res, `/items/${await save(user, await readBody(req))}`);
+      return redirect(res, `/items/${(await save(user, await readBody(req)))[0]}`);
     } catch (err) {
       return send(res, 400, messagePage('Not saved', err.message));
     }

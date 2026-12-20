@@ -1,13 +1,22 @@
 import { request, serverAddress } from './api.js';
 
 const $ = (id) => document.getElementById(id);
-const say = (text) => { $('status').textContent = text; };
+const tick = '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#2e8063"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+function say(text, ok) {
+  $('status').hidden = !text;
+  $('status').className = `connected ${ok ? 'ok' : 'bad'}`;
+  $('status').innerHTML = ok ? tick : '';
+  $('status').append(text);
+}
 
 // The saved token is never put back on the page.
-function showSaved(saved) {
+function showSaved(server) {
   $('key').value = '';
-  $('key').required = !saved;
-  $('key').placeholder = saved ? 'Saved. Paste a new one to replace it.' : '';
+  $('key').required = !server;
+  $('key').placeholder = server ? 'Saved. Paste a new one to replace it.' : 'Paste token';
+  $('open').hidden = !server;
+  if (server) $('open').href = server;
 }
 
 // Give up access to every site apart from the one in use.
@@ -17,10 +26,22 @@ async function forgetSites(keep) {
   if (stale.length) await chrome.permissions.remove({ origins: stale }).catch(() => {});
 }
 
-chrome.storage.local.get(['server', 'key']).then(({ server = '', key }) => {
-  $('server').value = server;
-  showSaved(Boolean(key));
-});
+const { server = '', key, menu = true } = await chrome.storage.local.get(['server', 'key', 'menu']);
+$('server').value = server;
+$('menu').checked = menu;
+$('version').textContent = `Extension v${chrome.runtime.getManifest().version}`;
+const [command] = await chrome.commands.getAll();
+$('keys').replaceChildren(...(command?.shortcut ? command.shortcut.split('+') : ['Not set'])
+  .map((k) => Object.assign(document.createElement('kbd'), { textContent: k })));
+showSaved(key ? server : '');
+if (key) {
+  request(server, key, '/api/ping').then(
+    () => say(`Connected to ${new URL(server).host}`, true),
+    (err) => say(err.message, false),
+  );
+}
+
+$('menu').addEventListener('change', () => chrome.storage.local.set({ menu: $('menu').checked }));
 
 $('form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -37,16 +58,16 @@ $('form').addEventListener('submit', async (e) => {
     await request(server, key, '/api/ping');
     await chrome.storage.local.set({ server, key });
     await forgetSites(origin);
-    showSaved(true);
-    say('Connected.');
+    showSaved(server);
+    say(`Connected to ${new URL(server).host}`, true);
   } catch (err) {
-    say(err.message);
+    say(err.message, false);
   }
 });
 
 $('disconnect').addEventListener('click', async () => {
   await chrome.storage.local.remove('key');
   await forgetSites();
-  showSaved(false);
-  say('Disconnected. Revoke the token in Shelf under Settings too.');
+  showSaved('');
+  say('Disconnected. Revoke the token in Shelf under Settings › Access tokens too.', false);
 });

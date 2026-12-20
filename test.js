@@ -273,6 +273,12 @@ test('server: sign in, save, read, summarise, organise, delete', async (t) => {
 
   const saved = await (await api({ url: 'https://example.com/post?utm_source=x', html: page, tags: 'News, #Tech' })).json();
   assert.equal(saved.state, 'ready');
+  assert.equal(saved.before, false);
+  const again = await (await api({ url: 'https://example.com/post', tags: 'later' })).json();
+  assert.equal(again.id, saved.id, 'saving again keeps the same item');
+  assert.ok(again.before && /later/.test(again.tags), 'and adds the tag, for the popup');
+  assert.deepEqual(Object.keys(again).sort(), ['before', 'created_at', 'error', 'favourite', 'id', 'progress', 'site', 'state', 'tags', 'title', 'words'],
+    "a token gets nothing beyond the page it saved");
   assert.equal((await (await api({ url: 'https://example.com/post', html: page })).json()).id, saved.id, 'no duplicates');
   const empty = await (await api({ url: 'https://example.com/post', html: '<html><body></body></html>' })).json();
   assert.equal(empty.state, 'ready', 'a re-save with no text keeps the earlier copy');

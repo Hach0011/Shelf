@@ -2,27 +2,45 @@
 <html lang="en-AU">
 <head>
 <meta charset="utf-8">
-<title>Shelf options</title>
-<style>
-  body { max-width: 28rem; margin: 2rem auto; padding: 0 1rem; font: 15px/1.5 system-ui, sans-serif; }
-  label { display: block; margin-top: 1rem; }
-  input, button { box-sizing: border-box; width: 100%; font: inherit; padding: .5rem; }
-  button { margin-top: 1rem; }
-  small { display: block; margin-top: .25rem; color: #666; }
-</style>
+<title>Shelf extension options</title>
+<link rel="stylesheet" href="ext.css">
 </head>
-<body>
-  <h1>Shelf options</h1>
-  <form id="form">
-    <label for="server">Server address</label>
-    <input id="server" type="url" placeholder="https://shelf.example.com" required>
-    <label for="key">Access token</label>
-    <input id="key" type="password" autocomplete="off" spellcheck="false" required>
-    <small>Create one in Shelf under Settings &gt; Access tokens. It can only save links. Don't enter your password.</small>
-    <button>Connect</button>
-    <button type="button" id="disconnect">Disconnect</button>
-  </form>
-  <p id="status" role="status"></p>
+<body class="options">
+  <header><img src="icon.png" width="26" height="26" alt=""><b>Shelf</b><span>Extension options</span></header>
+  <main>
+    <h1>Extension options</h1>
+
+    <section aria-labelledby="h-conn">
+      <h2 id="h-conn">Connection</h2>
+      <div class="panel">
+        <div class="connected" id="status" role="status" hidden></div>
+        <form id="form">
+          <label class="field">Server address<input id="server" type="url" placeholder="https://shelf.example.com" required></label>
+          <label class="field">Access token<input id="key" type="password" autocomplete="off" spellcheck="false" required></label>
+          <div class="hint">Make one in Shelf under Settings › Access tokens. It can only save links, so never enter your password here.</div>
+          <div class="row"><button class="btn primary">Save and test</button><button type="button" class="btn danger" id="disconnect">Disconnect</button></div>
+        </form>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-save">
+      <h2 id="h-save">When you save</h2>
+      <div class="panel">
+        <label class="setting"><span><b>Right-click menu</b><small>Adds “Save link to Shelf” and “Save page to Shelf”.</small></span>
+          <input class="switch" type="checkbox" role="switch" id="menu"></label>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-keys">
+      <h2 id="h-keys">Keyboard shortcut</h2>
+      <div class="panel">
+        <div class="setting"><span><b>Open the Shelf button</b><small>Saves the page and shows it here. Change it on your browser's extension shortcuts page.</small></span>
+          <div class="keys" id="keys"></div></div>
+      </div>
+    </section>
+
+    <div class="foot"><span id="version"></span><a id="open" target="_blank" hidden>Open Shelf</a></div>
+  </main>
   <script type="module" src="options.js"></script>
 </body>
 </html>
