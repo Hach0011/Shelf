@@ -113,8 +113,9 @@ for (const [name, type] of [['note', "TEXT NOT NULL DEFAULT ''"], ['image', "TEX
 if (!db.prepare("SELECT 1 FROM pragma_table_info('tokens') WHERE name = 'user_id'").get()) {
   db.exec('ALTER TABLE tokens ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1');
 }
-for (const [name, type] of [['shared_key', 'INTEGER NOT NULL DEFAULT 0'], ['seen_at', 'TEXT']]) {
-  if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = ?").get(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${type}`);
+for (const [table, name, type] of [['users', 'shared_key', 'INTEGER NOT NULL DEFAULT 0'], ['users', 'seen_at', 'TEXT'],
+  ['invites', 'share_key', 'INTEGER NOT NULL DEFAULT 0']]) {
+  if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
 }
 // Before 1.8 there was one reading list, with each link saved once. Now each person has their own, so the
 // table is rebuilt to allow a link once per person. Everything saved so far goes to the first account.
@@ -507,13 +508,13 @@ const settings = async (req, { result, token, error } = {}) => {
 };
 // The server and everyone's accounts, for the admin only.
 const admin = async (req, { invite } = {}) => adminPage({
-  side: sidebar(req, 'admin'), origin: originOf(req), version: VERSION, me: req.user.id, invite,
+  side: sidebar(req, 'admin'), origin: originOf(req), version: VERSION, me: req.user.id, invite, hasKey: Boolean(adminKey()),
   backups: backupNames(), update: await updateState(), storage: await storageUsed(),
   cert: CERT && { expires: CERT.expires.toISOString(), days: certDaysLeft() },
   users: db.prepare(`SELECT id, name, admin, shared_key, api_key != '' AS own_key, created_at, seen_at,
     (SELECT COUNT(*) FROM items WHERE user_id = users.id) AS items
     FROM users ORDER BY id`).all(),
-  invites: db.prepare('SELECT id, created_at, expires_at FROM invites WHERE expires_at > ? ORDER BY id')
+  invites: db.prepare('SELECT id, created_at, expires_at, share_key FROM invites WHERE expires_at > ? ORDER BY id')
     .all(new Date().toISOString()),
 });
 
@@ -771,7 +772,8 @@ async function handle(req, res) {
   if (join) {
     if (blocked(ip)) return slowDown();
     const hash = tokenHash(join[1]);
-    if (!db.prepare('SELECT 1 FROM invites WHERE hash = ? AND expires_at > ?').get(hash, new Date().toISOString())) {
+    const found = db.prepare('SELECT share_key FROM invites WHERE hash = ? AND expires_at > ?').get(hash, new Date().toISOString());
+    if (!found) {
       fail(ip);
       return send(res, 404, messagePage('This invite has run out',
         'It has been used, cancelled or is more than 7 days old. Ask for a new one.', '/login'));
@@ -782,7 +784,10 @@ async function handle(req, res) {
     if (problem) return send(res, 400, joinPage(problem));
     // Deleted first, so two people can't both use the same link.
     if (!db.prepare('DELETE FROM invites WHERE hash = ?').run(hash).changes) return redirect(res, req.url);
-    return redirect(res, '/', startSession(req, newAccount(form, false)));
+    const id = newAccount(form, false);
+    // Ticked when the invite was made: they use the admin's key without ever seeing it.
+    if (found.share_key) db.prepare('UPDATE users SET shared_key = 1 WHERE id = ?').run(id);
+    return redirect(res, '/', startSession(req, id));
   }
 
   // Printable ASCII only: browsers drop tabs from addresses, turning "/<tab>/host" into "//host".
@@ -924,8 +929,9 @@ async function handle(req, res) {
   if (req.method === 'POST' && pathname === '/invites') {
     // Shown on this one page only: just its hash is kept.
     const invite = crypto.randomBytes(32).toString('base64url');
-    db.prepare('INSERT INTO invites (hash, created_at, expires_at) VALUES (?, ?, ?)')
-      .run(tokenHash(invite), new Date().toISOString(), new Date(Date.now() + 7 * 86_400_000).toISOString());
+    const share = (await readBody(req)).share === '1' ? 1 : 0;
+    db.prepare('INSERT INTO invites (hash, created_at, expires_at, share_key) VALUES (?, ?, ?, ?)')
+      .run(tokenHash(invite), new Date().toISOString(), new Date(Date.now() + 7 * 86_400_000).toISOString(), share);
     return send(res, 200, await admin(req, { invite: `${originOf(req)}/join/${invite}` }));
   }
   const cancel = req.method === 'POST' && pathname.match(/^\/invites\/(\d+)\/delete$/);

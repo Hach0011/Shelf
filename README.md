@@ -35,7 +35,8 @@ hashes; API keys are stored in the database, so keep backups private. To update 
 The admin can invite people from **Admin > Users**, which makes a one-time link that works for 7 days. Each
 person chooses their own username and password and gets their own reading list, highlights and access tokens,
 which nobody else can see in the app. Each person adds their own Claude API key, so their summaries are billed
-to them, or the admin can choose **Manage > Share my key** next to someone so they use the admin's key without seeing it.
+to them, or the admin can share theirs without the other person seeing it: tick **Let them use my Claude key** when
+creating the invite, or choose **Manage > Share my key** next to someone who has already joined.
 A key the person saves themselves takes priority. Only the admin can install updates, download the whole database,
 and invite or remove people. Removing someone deletes everything they saved.
 

@@ -182,6 +182,16 @@ test('accounts: set up, invite someone, keep reading lists apart', async (t) => 
   assert.doesNotMatch(guestSettings, /ghij|sk-ant-test/, "none of the admin's key reaches them");
   await go(`/users/${guestId}/share`, { share: '0' }, cookie);
   assert.match(await (await go('/settings', null, guest)).text(), /Not set, so summaries/, 'sharing can be stopped');
+  // Ticking "Let them use my Claude key" on an invite shares it from the moment they join.
+  const adminPage = await (await go('/admin', null, cookie)).text();
+  assert.match(adminPage, /name="share" value="1"/, 'the admin has a key, so the invite offers to share it');
+  const sharedInvite = (await (await go('/invites', { share: '1' }, cookie)).text()).match(/data-copy="http:\/\/[^"]+(\/join\/[\w-]{43})"/)[1];
+  assert.match(await (await go('/admin', null, cookie)).text(), /uses your Claude key/, 'the pending invite says so');
+  const friend = cookieOf(await go(sharedInvite, { name: 'friend', password: 'friend-pass', confirm: 'friend-pass' }));
+  const friendSettings = await (await go('/settings', null, friend)).text();
+  assert.match(friendSettings, /The admin shares their key with you/);
+  assert.doesNotMatch(friendSettings, /ghij|sk-ant-test/, "they still can't see it");
+  assert.match(await (await go('/admin', null, cookie)).text(), /<b>friend<\/b>[\s\S]*Uses your Claude key/);
 
   // Removing someone removes everything of theirs.
   assert.doesNotMatch(settingsPage, /action="\/users\/1\/delete"/, "the admin can't remove themself");
