@@ -37,10 +37,10 @@ hashes; API keys are stored in the database, so keep backups private. To update 
 
 ## Users
 
-The admin can invite people from **Settings > Users**, which makes a one-time link that works for 7 days. Each
+The admin can invite people from **Admin > Users**, which makes a one-time link that works for 7 days. Each
 person chooses their own username and password and gets their own reading list, highlights and access tokens,
 which nobody else can see in the app. Each person adds their own Claude API key, so their summaries are billed
-to them, or the admin can click **Share my key** next to someone so they use the admin's key without seeing it.
+to them, or the admin can choose **Manage > Share my key** next to someone so they use the admin's key without seeing it.
 A key the person saves themselves takes priority. Only the admin can install updates, download the whole database,
 and invite or remove people. Removing someone deletes everything they saved.
 
@@ -109,7 +109,7 @@ docker compose restart
 
 Do the same again when you renew the certificate. Delete any copy of the private key you left on the server.
 Once a certificate is installed, plain HTTP (port 80) only sends visitors on to HTTPS, and browsers are told to
-use HTTPS for this name from then on. **Settings** shows when the certificate expires, and a warning appears in
+use HTTPS for this name from then on. **Admin** shows when the certificate expires, and a warning appears in
 the sidebar in its last 30 days.
 
 ## Importing bookmarks
@@ -171,7 +171,7 @@ caption and transcript, are sent to Anthropic when you use them.
 ## Updating
 
 The app checks the GitHub repository in `GITHUB_REPO` for a new release every 6 hours, or when you
-click **Check now** in **Settings > Storage & server**, and shows a banner when there is one. Clicking **Install**
+click **Check now** in **Admin > Updates**, and shows a banner when there is one. Clicking **Install**
 has the server download that release, build it, back up the database to `before-update.db` in the data volume,
 and go back to the previous version if the new one doesn't start. The update page shows each step as it happens,
 with the server's output underneath; it is also in `updates/build.log`.
@@ -195,7 +195,7 @@ a release, so turn on two-factor sign-in for GitHub. To turn updating off, run `
 ## Backup
 
 The app copies the database once a day into `backups` in the data volume and keeps the newest 7. Those are on
-the same disk as the app, so also keep a copy elsewhere: **Settings > Download backup** saves the database. To
+the same disk as the app, so also keep a copy elsewhere: **Admin > Storage & backups** downloads the database. To
 restore one, stop the app and copy it over `/data/readlater.db`, then start it again.
 
 For pictures and Instagram cookies too, copy the whole volume.

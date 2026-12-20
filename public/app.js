@@ -249,3 +249,9 @@ document.addEventListener('submit', (e) => {
     setTimeout(() => { button.disabled = true; });
   }
 });
+
+// The import box shows which file was chosen or dropped.
+document.addEventListener('change', (e) => {
+  const label = e.target.matches('.drop input[type="file"]') && e.target.closest('.drop').querySelector('[data-file-name]');
+  if (label && e.target.files[0]) label.textContent = e.target.files[0].name;
+});

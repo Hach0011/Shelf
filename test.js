@@ -160,9 +160,9 @@ test('accounts: set up, invite someone, keep reading lists apart', async (t) => 
   assert.equal((await go('/bulk', { do: `delete:${ownerItem.split('/')[2]}` }, guest)).status, 303);
   assert.equal((await go(ownerItem, null, cookie)).status, 200, 'bulk actions skip other people\'s items');
   assert.equal(JSON.parse(await (await go('/export.json', null, guest)).text()).length, 1);
-  for (const url of ['/update', '/update/progress', '/backup', '/settings']) {
+  for (const url of ['/update', '/update/progress', '/backup', '/admin', '/settings']) {
     const res = await go(url, null, guest);
-    if (url === '/settings') assert.doesNotMatch(await res.text(), /Invite someone|Storage used/, 'only the admin sees the server');
+    if (url === '/settings') assert.doesNotMatch(await res.text(), /href="\/admin"|Create invite link|Storage used/, 'only the admin sees the server');
     else assert.equal(res.status, 403, `${url} is for the admin only`);
   }
   assert.equal((await go('/invites', {}, guest)).status, 403);
@@ -170,12 +170,15 @@ test('accounts: set up, invite someone, keep reading lists apart', async (t) => 
 
   // The admin can share their key without the other person seeing any of it.
   await go('/apikey', { key: setup.key }, cookie);
-  const settingsPage = await (await go('/settings', null, cookie)).text();
+  const settingsPage = await (await go('/admin', null, cookie)).text();
+  assert.match(await (await go('/settings', null, cookie)).text(), /href="\/admin"/, 'the admin has a link to Admin');
+  assert.doesNotMatch(await (await go('/settings', null, cookie)).text(), /Storage used/, 'Settings is only about your own account');
+  assert.match(settingsPage, /<b>guest<\/b>[\s\S]*Member[\s\S]*Just now/, 'the guest is listed with when they were last active');
   const guestId = settingsPage.match(/action="\/users\/(\d+)\/delete"/)[1];
   assert.match(await (await go('/settings', null, guest)).text(), /Not set, so summaries/, 'not shared until the admin says so');
   assert.equal((await go(`/users/${guestId}/share`, { share: '1' }, guest)).status, 403, 'only the admin shares their key');
   assert.equal((await go(`/users/${guestId}/share`, { share: '1' }, cookie)).status, 303);
-  assert.match(await (await go('/settings', null, cookie)).text(), /Uses your key[\s\S]*Stop sharing key/);
+  assert.match(await (await go('/admin', null, cookie)).text(), /Uses your Claude key[\s\S]*Stop sharing my key/);
   const guestSettings = await (await go('/settings', null, guest)).text();
   assert.match(guestSettings, /The admin shares their key with you/);
   assert.doesNotMatch(guestSettings, /ghij|sk-ant-test/, "none of the admin's key reaches them");
@@ -318,7 +321,7 @@ test('server: sign in, save, read, summarise, organise, delete', async (t) => {
 
   const backup = await call('/backup', { headers: { cookie } });
   assert.equal(Buffer.from(await backup.arrayBuffer()).toString('latin1', 0, 15), 'SQLite format 3');
-  for (const url of ['/settings', '/save', '/?sort=short', '/?sort=__proto__', '/?view=favourites']) {
+  for (const url of ['/settings', '/admin', '/save', '/?sort=short', '/?sort=__proto__', '/?view=favourites']) {
     assert.equal((await call(url, { headers: { cookie } })).status, 200, url);
   }
   for (const font of ['inter', 'serif', 'serif-italic']) {
@@ -422,7 +425,7 @@ test('server: sign in, save, read, summarise, organise, delete', async (t) => {
 
   assert.equal((await post('/update/check', { back: '/update' })).headers.get('location'), '/update');
   assert.match(await get('/'), /Shelf v99\.0\.0 is available/, 'a banner shows on every page');
-  assert.match(await get('/settings'), /Shelf v99\.0\.0 is ready to install<\/b>\s*<p>Lots &lt;b&gt;new&lt;\/b&gt;<\/p>[\s\S]*Checked just now/);
+  assert.match(await get('/admin'), /Shelf v99\.0\.0 is ready to install<\/b>\s*<p>Lots &lt;b&gt;new&lt;\/b&gt;<\/p>[\s\S]*Checked just now/);
   assert.match(await get('/update'), /Lots &lt;b&gt;new&lt;\/b&gt;[\s\S]*set up on this server yet/, 'release notes are shown as text');
   assert.equal((await post('/update')).status, 409, 'nothing is accepted without an updater');
   await writeFile(path.join(dir, 'alive'), '');

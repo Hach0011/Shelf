@@ -11,7 +11,7 @@ import { parseExport } from './lib/import.js';
 import { makeThumb } from './lib/thumbs.js';
 import { analyseVideo, isInstagram } from './lib/video.js';
 import {
-  highlightsPage, joinPage, listPage, loginPage, messagePage, readerPage, savePage, settingsPage, setupPage, updatePage,
+  adminPage, highlightsPage, joinPage, listPage, loginPage, messagePage, readerPage, savePage, settingsPage, setupPage, updatePage,
 } from './lib/views.js';
 
 // Only used to create the first account, named "admin", when there are none. Accounts are set up in the app.
@@ -79,7 +79,8 @@ db.exec(`
     admin INTEGER NOT NULL DEFAULT 0,
     api_key TEXT NOT NULL DEFAULT '',
     shared_key INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    seen_at TEXT
   );
   CREATE TABLE IF NOT EXISTS sessions (
     hash TEXT PRIMARY KEY,
@@ -112,8 +113,8 @@ for (const [name, type] of [['note', "TEXT NOT NULL DEFAULT ''"], ['image', "TEX
 if (!db.prepare("SELECT 1 FROM pragma_table_info('tokens') WHERE name = 'user_id'").get()) {
   db.exec('ALTER TABLE tokens ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1');
 }
-if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'shared_key'").get()) {
-  db.exec('ALTER TABLE users ADD COLUMN shared_key INTEGER NOT NULL DEFAULT 0');
+for (const [name, type] of [['shared_key', 'INTEGER NOT NULL DEFAULT 0'], ['seen_at', 'TEXT']]) {
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = ?").get(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${type}`);
 }
 // Before 1.8 there was one reading list, with each link saved once. Now each person has their own, so the
 // table is rebuilt to allow a link once per person. Everything saved so far goes to the first account.
@@ -396,7 +397,7 @@ function originOf(req) {
 // Server warnings are for the admin only.
 const sidebar = (req, active, tag = '') => ({
   active, tag, tags: allTags(req.user.id), version: VERSION, host: new URL(originOf(req)).host,
-  certDays: req.user.admin ? certDaysLeft() : null, update: Boolean(req.user.admin) && isNewer(release.tag) && release.tag,
+  admin: Boolean(req.user.admin), certDays: req.user.admin ? certDaysLeft() : null, update: Boolean(req.user.admin) && isNewer(release.tag) && release.tag,
   counts: db.prepare(`SELECT COALESCE(SUM(status = 'unread'), 0) AS unread, COALESCE(SUM(favourite), 0) AS favourites,
     COALESCE(SUM(status = 'archived'), 0) AS archived, (SELECT COUNT(*) FROM highlights h JOIN items i ON i.id = h.item_id
     WHERE i.user_id = ?1) AS highlights FROM items WHERE user_id = ?1`).get(req.user.id),
@@ -487,12 +488,12 @@ const SAVED = {
   'key-removed': 'Claude API key removed.',
 };
 // extra: an import's result, a new token or invite link (shown once), or why a form was refused.
-const settings = async (req, { result, token, invite, error } = {}) => {
+const settings = async (req, { result, token, error } = {}) => {
   const { user } = req;
   return settingsPage({
     account: {
       error,
-      name: user.name,
+      name: user.name, admin: Boolean(user.admin),
       notice: SAVED[new URL(req.url, 'http://localhost').searchParams.get('saved')],
       keyFrom: user.api_key ? 'app' : !keyFor(user) ? '' : user.admin ? 'env' : 'shared',
       // A shared key stays hidden from the people it's shared with, even its last characters.
@@ -500,18 +501,19 @@ const settings = async (req, { result, token, invite, error } = {}) => {
     },
     side: sidebar(req, 'settings'), origin: originOf(req), result, token, version: VERSION,
     tokens: db.prepare('SELECT id, name, created_at, used_at FROM tokens WHERE user_id = ? ORDER BY id DESC').all(user.id),
-    // Only the admin sees the server and everyone's accounts.
-    ...(user.admin && {
-      admin: true, me: user.id, invite, backups: backupNames(), update: await updateState(), storage: await storageUsed(),
-      cert: CERT && { expires: CERT.expires.toISOString(), days: certDaysLeft() },
-      users: db.prepare(`SELECT id, name, admin, shared_key, api_key != '' AS own_key, created_at,
-        (SELECT COUNT(*) FROM items WHERE user_id = users.id) AS items
-        FROM users ORDER BY id`).all(),
-      invites: db.prepare('SELECT id, created_at, expires_at FROM invites WHERE expires_at > ? ORDER BY id')
-        .all(new Date().toISOString()),
-    }),
   });
 };
+// The server and everyone's accounts, for the admin only.
+const admin = async (req, { invite } = {}) => adminPage({
+  side: sidebar(req, 'admin'), origin: originOf(req), version: VERSION, me: req.user.id, invite,
+  backups: backupNames(), update: await updateState(), storage: await storageUsed(),
+  cert: CERT && { expires: CERT.expires.toISOString(), days: certDaysLeft() },
+  users: db.prepare(`SELECT id, name, admin, shared_key, api_key != '' AS own_key, created_at, seen_at,
+    (SELECT COUNT(*) FROM items WHERE user_id = users.id) AS items
+    FROM users ORDER BY id`).all(),
+  invites: db.prepare('SELECT id, created_at, expires_at FROM invites WHERE expires_at > ? ORDER BY id')
+    .all(new Date().toISOString()),
+});
 
 // ---- New releases on GitHub ----
 // The app only checks and offers. update.sh on the server does the installing, and only of a release tag
@@ -808,8 +810,13 @@ async function handle(req, res) {
     .get(tokenHash(cookie));
   if (!req.user) return redirect(res, `/login?next=${encodeURIComponent(req.url)}`);
   const { user } = req;
+  // "Last active" on the Admin page. Written at most every 5 minutes, not on every request.
+  const now = new Date();
+  if (!user.seen_at || now - new Date(user.seen_at) > 5 * 60_000) {
+    db.prepare('UPDATE users SET seen_at = ? WHERE id = ?').run(now.toISOString(), user.id);
+  }
   // The server, its updates, the whole database and everyone's accounts.
-  if (/^\/(update(\/\w+)?|backup|invites(\/.*)?|users(\/.*)?)$/.test(pathname) && !user.admin) {
+  if (/^\/(update(\/\w+)?|admin|backup|invites(\/.*)?|users(\/.*)?)$/.test(pathname) && !user.admin) {
     return send(res, 403, messagePage('Not allowed', 'Only the admin can do that.'));
   }
 
@@ -817,6 +824,7 @@ async function handle(req, res) {
     if (pathname === '/') return send(res, 200, list(req, url.searchParams));
     if (pathname === '/highlights') return send(res, 200, highlightList(req, url.searchParams));
     if (pathname === '/settings') return send(res, 200, await settings(req));
+    if (pathname === '/admin') return send(res, 200, await admin(req));
     const download = (name, body, type) => send(res, 200, body, type, { 'Content-Disposition': 'attachment; filename="' + name + '"' });
     if (pathname === '/export.json') return download('shelf.json', JSON.stringify(exportItems(user.id), null, 2), 'application/json');
     if (pathname === '/export.md') return download('shelf.md', markdown(exportItems(user.id)), 'text/markdown; charset=utf-8');
@@ -840,7 +848,7 @@ async function handle(req, res) {
     }
     if (pathname === '/import') return redirect(res, '/settings#import');
     if (pathname === '/extension') return redirect(res, '/settings#saving');
-    if (pathname === '/update') return send(res, 200, updatePage({ side: sidebar(req, 'settings'), ...await updateState() }));
+    if (pathname === '/update') return send(res, 200, updatePage({ side: sidebar(req, 'admin'), ...await updateState() }));
     // Polled by the update page while an update runs.
     if (pathname === '/update/progress') {
       const { pending, message, log } = await updateState();
@@ -923,23 +931,23 @@ async function handle(req, res) {
     const invite = crypto.randomBytes(32).toString('base64url');
     db.prepare('INSERT INTO invites (hash, created_at, expires_at) VALUES (?, ?, ?)')
       .run(tokenHash(invite), new Date().toISOString(), new Date(Date.now() + 7 * 86_400_000).toISOString());
-    return send(res, 200, await settings(req, { invite: `${originOf(req)}/join/${invite}` }));
+    return send(res, 200, await admin(req, { invite: `${originOf(req)}/join/${invite}` }));
   }
   const cancel = req.method === 'POST' && pathname.match(/^\/invites\/(\d+)\/delete$/);
   if (cancel) {
     db.prepare('DELETE FROM invites WHERE id = ?').run(Number(cancel[1]));
-    return redirect(res, '/settings#users');
+    return redirect(res, '/admin#users');
   }
   const sharing = req.method === 'POST' && pathname.match(/^\/users\/(\d+)\/share$/);
   if (sharing) {
     db.prepare('UPDATE users SET shared_key = ? WHERE id = ? AND admin = 0').run((await readBody(req)).share === '1' ? 1 : 0, Number(sharing[1]));
-    return redirect(res, '/settings#users');
+    return redirect(res, '/admin#users');
   }
   const removing = req.method === 'POST' && pathname.match(/^\/users\/(\d+)\/delete$/);
   if (removing) {
-    if (Number(removing[1]) === user.id) return send(res, 400, messagePage('Not removed', "You can't remove your own account.", '/settings#users'));
+    if (Number(removing[1]) === user.id) return send(res, 400, messagePage('Not removed', "You can't remove your own account.", '/admin#users'));
     removeUser(Number(removing[1]));
-    return redirect(res, '/settings#users');
+    return redirect(res, '/admin#users');
   }
 
   if (req.method === 'POST' && pathname === '/bulk') {
