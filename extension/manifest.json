@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Shelf clipper",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Save pages and links to your self-hosted Shelf server.",
   "permissions": ["activeTab", "scripting", "storage", "contextMenus"],
   "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],

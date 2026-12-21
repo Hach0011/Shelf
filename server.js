@@ -9,6 +9,7 @@ import { summarise } from './lib/ai.js';
 import { extract, fetchAndExtract } from './lib/extract.js';
 import { parseExport } from './lib/import.js';
 import { grade, PASSAGES } from './lib/reading.js';
+import { reveal, seal } from './lib/secret.js';
 import { makeThumb } from './lib/thumbs.js';
 import { analyseVideo, isInstagram } from './lib/video.js';
 import {
@@ -19,6 +20,12 @@ import {
 const ENV_PASSWORD = process.env.APP_PASSWORD || '';
 if (ENV_PASSWORD && ENV_PASSWORD.length < 8) {
   console.error('APP_PASSWORD must be at least 8 characters.');
+  process.exit(1);
+}
+// If set, the first account can only be made by someone who knows it.
+const SETUP_CODE = process.env.SETUP_CODE || '';
+if (SETUP_CODE && SETUP_CODE.length < 8) {
+  console.error('SETUP_CODE must be at least 8 characters.');
   process.exit(1);
 }
 // The admin's Claude key until they save one in the app. Everyone else adds their own.
@@ -145,9 +152,9 @@ const getUser = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
 // Someone's own key wins. Otherwise the admin's, if they're the admin or the admin shares it with them.
 const adminKey = () => {
   const admin = db.prepare('SELECT api_key FROM users WHERE admin = 1 ORDER BY id LIMIT 1').get();
-  return admin ? admin.api_key || ENV_KEY : '';
+  return admin ? reveal(admin.api_key) || ENV_KEY : '';
 };
-const keyFor = (user) => user?.api_key || (user?.admin || user?.shared_key ? adminKey() : '');
+const keyFor = (user) => reveal(user?.api_key) || (user?.admin || user?.shared_key ? adminKey() : '');
 const keyOf = (item) => keyFor(getUser(item.user_id));
 // Only the admin's saves may reach the server's own network or use its Instagram cookies.
 const isAdmin = (userId) => Boolean(getUser(userId)?.admin);
@@ -633,7 +640,7 @@ function accountProblem({ name, password, confirm, key }) {
 }
 const createUser = ({ name, password, key, admin }) => Number(db.prepare(
   'INSERT INTO users (name, password, admin, api_key, created_at) VALUES (?, ?, ?, ?, ?)',
-).run(String(name).trim(), password, admin ? 1 : 0, String(key ?? '').trim(), new Date().toISOString()).lastInsertRowid);
+).run(String(name).trim(), password, admin ? 1 : 0, seal(String(key ?? '').trim()), new Date().toISOString()).lastInsertRowid);
 // Only these fields of a sign-up form are used, so nobody can post their way to admin.
 const newAccount = (form, admin) => createUser({ name: form.name, key: form.key, password: hashPassword(String(form.password)), admin });
 
@@ -643,6 +650,10 @@ if (!db.prepare('SELECT 1 FROM users').get() && (setting('password') || ENV_PASS
   store('password', '');
   store('anthropic_key', '');
 }
+// Keys saved before 1.14 are plain text. Seal them, then vacuum so the old copies don't linger in the file.
+const plain = db.prepare("SELECT id, api_key FROM users WHERE api_key != '' AND api_key NOT LIKE 'enc:%'").all();
+for (const u of plain) db.prepare('UPDATE users SET api_key = ? WHERE id = ?').run(seal(u.api_key), u.id);
+if (plain.length) db.exec('VACUUM; PRAGMA wal_checkpoint(TRUNCATE)');
 const needsSetup = () => !db.prepare('SELECT 1 FROM users').get();
 
 // Each browser gets its own random session. Only its hash is stored, so the database can't be used to sign in.
@@ -763,10 +774,16 @@ async function handle(req, res) {
   // The first account is the admin, made here by whoever opens Shelf first.
   if (needsSetup()) {
     if (pathname !== '/setup') return redirect(res, '/setup');
-    if (req.method !== 'POST') return send(res, 200, setupPage());
+    if (req.method !== 'POST') return send(res, 200, setupPage('', Boolean(SETUP_CODE)));
+    if (blocked(ip)) return slowDown();
     const form = await readBody(req);
+    const sha = (s) => crypto.createHash('sha256').update(String(s ?? '')).digest();
+    if (SETUP_CODE && !crypto.timingSafeEqual(sha(form.code), sha(SETUP_CODE))) {
+      fail(ip);
+      return send(res, 400, setupPage('That setup code is wrong.', true));
+    }
     const problem = accountProblem(form);
-    if (problem) return send(res, 400, setupPage(problem));
+    if (problem) return send(res, 400, setupPage(problem, Boolean(SETUP_CODE)));
     return redirect(res, '/', startSession(req, newAccount(form, true)));
   }
   if (pathname === '/setup') return redirect(res, '/');
@@ -925,7 +942,7 @@ async function handle(req, res) {
     const form = await readBody(req);
     const key = form.remove ? '' : String(form.key ?? '').trim();
     if (!form.remove && !validKey(key)) return send(res, 400, await settings(req, { error: KEY_PROBLEM }));
-    db.prepare('UPDATE users SET api_key = ? WHERE id = ?').run(key, user.id);
+    db.prepare('UPDATE users SET api_key = ? WHERE id = ?').run(seal(key), user.id);
     return redirect(res, `/settings?saved=${key ? 'key' : 'key-removed'}#account`);
   }
   if (req.method === 'POST' && pathname === '/tokens') {

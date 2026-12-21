@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -99,7 +100,7 @@ test('accounts: set up, invite someone, keep reading lists apart', async (t) => 
   const dir = await mkdtemp(path.join(tmpdir(), 'rl-setup-'));
   const { APP_PASSWORD, ANTHROPIC_API_KEY, ...env } = process.env;
   const app = spawn(process.execPath, ['server.js'], {
-    cwd: import.meta.dirname, env: { ...env, PORT: '0', DATA_DIR: dir, UPDATE_DIR: dir, GITHUB_REPO: '' },
+    cwd: import.meta.dirname, env: { ...env, PORT: '0', DATA_DIR: dir, UPDATE_DIR: dir, GITHUB_REPO: '', SETUP_CODE: 'open-sesame' },
   });
   t.after(async () => {
     app.kill();
@@ -115,7 +116,10 @@ test('accounts: set up, invite someone, keep reading lists apart', async (t) => 
   const cookieOf = (res) => res.headers.get('set-cookie')?.match(/session=\w+/)[0];
 
   assert.equal((await go('/')).headers.get('location'), '/setup', 'nothing works until it is set up');
-  const setup = { name: 'owner', password: 'first-pass', confirm: 'first-pass', key: 'sk-ant-test-0123456789abcdefghij' };
+  const setup = { name: 'owner', password: 'first-pass', confirm: 'first-pass', key: 'sk-ant-test-0123456789abcdefghij', code: 'open-sesame' };
+  assert.match(await (await go('/setup')).text(), /Setup code/, 'the form asks for the code');
+  assert.equal((await go('/setup', { ...setup, code: 'guess' })).status, 400, 'a wrong code makes no account');
+  assert.equal((await go('/setup', { ...setup, code: '' })).status, 400, 'nor does a missing one');
   assert.equal((await go('/setup', { ...setup, confirm: 'other-pass' })).status, 400);
   assert.equal((await go('/setup', { ...setup, key: 'not-a-key' })).status, 400);
   assert.equal((await go('/setup', { ...setup, name: 'no spaces' })).status, 400);
@@ -124,6 +128,10 @@ test('accounts: set up, invite someone, keep reading lists apart', async (t) => 
   let cookie = cookieOf(done);
   assert.equal((await go('/setup')).headers.get('location'), '/', 'setup only runs once');
   assert.match(await (await go('/settings', null, cookie)).text(), /Saved here, ending in ghij/);
+  const stored = () => new DatabaseSync(path.join(dir, 'readlater.db'), { readOnly: true })
+    .prepare('SELECT api_key FROM users ORDER BY id').all().map((r) => r.api_key);
+  assert.ok(stored().every((k) => k.startsWith('enc:') && !k.includes('ghij')), 'the key is encrypted in the database');
+  assert.ok(existsSync(path.join(dir, 'secret.key')), 'with a key kept apart from it');
 
   assert.equal((await go('/password', { current: 'wrong-pass', password: 'second-pass', confirm: 'second-pass' }, cookie)).status, 400);
   const changed = await go('/password', { current: 'first-pass', password: 'second-pass', confirm: 'second-pass' }, cookie);
@@ -539,4 +547,39 @@ test('the reading test gives a speed only for a believable read that was underst
   assert.match(grade({ ...right, seconds: '2' }).problem, /doesn't look like/);
   assert.match(grade({ ...right, seconds: '' }).problem, /incomplete/);
   assert.match(grade({ passage: '9', seconds: '60' }).problem, /incomplete/);
+});
+
+test('saved Claude keys are sealed, and plain ones from older versions are sealed on start', async (t) => {
+  process.env.SECRET_KEY = 'test-secret';
+  const { seal, reveal } = await import('./lib/secret.js');
+  const sealed = seal('sk-ant-abc');
+  assert.match(sealed, /^enc:/);
+  assert.equal(reveal(sealed), 'sk-ant-abc');
+  assert.equal(reveal('sk-ant-old'), 'sk-ant-old', 'a plain key from before still works');
+  assert.equal(reveal(sealed.slice(0, -4) + 'AAAA'), '', 'a damaged one counts as no key');
+  assert.equal(seal(''), '');
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'rl-seal-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { APP_PASSWORD, ANTHROPIC_API_KEY, SETUP_CODE, ...env } = process.env;
+  const run = async (after) => {
+    const app = spawn(process.execPath, ['server.js'], {
+      cwd: import.meta.dirname, env: { ...env, PORT: '0', DATA_DIR: dir, UPDATE_DIR: dir, GITHUB_REPO: '' },
+    });
+    let log = '';
+    while (!/set it up|Shelf is/.test(log)) log += (await once(app.stdout, 'data'))[0];
+    try { await after(`http://127.0.0.1:${log.match(/port (\d+)/)[1]}`); } finally { app.kill(); await once(app, 'exit'); }
+  };
+  await run((base) => fetch(base + '/setup', { method: 'POST', redirect: 'manual', body: new URLSearchParams({
+    name: 'owner', password: 'first-pass', confirm: 'first-pass', key: 'sk-ant-test-0123456789abcdefghij' }) }));
+  const open = () => new DatabaseSync(path.join(dir, 'readlater.db'));
+  let db = open();
+  db.prepare('UPDATE users SET api_key = ?').run('sk-ant-plain-0123456789abcdefghij'); // as an older version saved it
+  db.close();
+  await run(async (base) => assert.equal((await fetch(base + '/health')).status, 200));
+  db = open();
+  const [{ api_key }] = db.prepare('SELECT api_key FROM users').all();
+  db.close();
+  assert.match(api_key, /^enc:/, 'the plain key was sealed when the app started');
+  assert.doesNotMatch(await readFile(path.join(dir, 'readlater.db'), 'latin1'), /plain-0123456789/, 'and no plain copy is left in the file');
 });

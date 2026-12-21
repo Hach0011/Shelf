@@ -34,8 +34,8 @@ You need a machine with Docker and Git.
    <https://platform.claude.com>). You can change the password and key later in **Settings > Account**.
 
 Whoever opens a new install first becomes its admin, so set it up before anyone else can reach it, for example
-before opening it to the internet. Passwords are stored only as
-hashes; API keys are stored in the database, so keep backups private. To update from the web app, see
+before opening it to the internet, or put a `SETUP_CODE` in `.env` so only you can. Passwords are stored only as
+hashes and API keys are encrypted. To update from the web app, see
 [Updating](#updating).
 
 ## Users
@@ -177,6 +177,8 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 | Variable | Default | Purpose |
 |---|---|---|
 | `APP_PASSWORD` | | If there are no accounts yet, makes one named `admin` with this password (8+ characters) |
+| `SETUP_CODE` | | 8+ characters. If set, creating the first account asks for it, so a stranger who finds a new install can't claim it |
+| `SECRET_KEY` | | Any long text. Encrypts saved Claude keys with this instead of the key file in the data volume, so a copy of the whole volume doesn't reveal them. Set it before the first key is saved, or save the keys again |
 | `ANTHROPIC_API_KEY` | | The admin's Claude API key, unless they save one in the app |
 | `GITHUB_REPO` | `Hach0011/Shelf` | Where to check for new releases. Set it empty to stop |
 | `TRUST_PROXY` | | `1` counts failed sign-ins per visitor behind a proxy. See below |
@@ -232,6 +234,10 @@ docker compose run --rm --no-deps -T readlater sh -c 'rm -f /data/readlater.db-w
 ```sh
 docker compose start
 ```
+
+Claude API keys in the database are encrypted with `secret.key` in the data volume (or `SECRET_KEY`), and the
+download doesn't include that file. Restored onto a server without it, everything comes back except the keys,
+which people save again in Settings. Pre-1.14 copies, including `before-update.db`, hold keys as plain text.
 
 The downloaded database doesn't include pictures or Instagram cookies. To copy everything, stop the app and
 copy the whole `data` volume. It holds API keys and cookies, so put it somewhere private that doesn't sync:
