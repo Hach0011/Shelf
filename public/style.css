@@ -140,7 +140,7 @@ button:disabled { opacity: .6; }
 kbd { font: 12px var(--ui); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
 .heading { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; padding-top: 16px; }
 .sort { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
-.sort select { min-height: 36px; padding: 0 10px; border-radius: 8px; font-size: 13px; }
+.sort select { min-height: 36px; padding: 0 30px 0 10px; border-radius: 8px; font-size: 13px; }
 .tabs { display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid var(--line); }
 .tabs a { display: flex; align-items: center; min-height: 44px; padding: 0 14px; white-space: nowrap; text-decoration: none;
   color: var(--muted); border-bottom: 2px solid transparent; }
