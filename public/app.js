@@ -206,7 +206,10 @@ function followUpdate(box) {
 }
 
 document.addEventListener('click', (e) => {
-  for (const open of document.querySelectorAll('.pop[open]')) if (!open.contains(e.target)) open.open = false;
+  // A tap outside a menu closes it. So does one on a phone sheet's dimmed background, which belongs to the menu itself.
+  for (const open of document.querySelectorAll('.pop[open]')) {
+    if (!open.contains(e.target) || e.target === open || e.target.closest('[data-close]')) open.open = false;
+  }
   if (e.target.closest('[data-do="focus"]')) toggleFocus();
   const choice = e.target.closest('button[data-pref]');
   if (choice) {
