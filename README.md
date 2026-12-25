@@ -45,12 +45,19 @@ person chooses their own username and password and gets their own reading list, 
 which nobody else can see in the app. Each person adds their own Claude API key, so their summaries are billed
 to them, or the admin can share theirs without the other person seeing it: tick **Let them use my Claude key** when
 creating the invite, or choose **Manage > Share my key** next to someone who has already joined.
-A key the person saves themselves takes priority. Only the admin can install updates, download the whole database,
+A key the person saves themselves takes priority. Only admins can install updates, download the whole database,
 and invite or remove people. That database holds everyone's lists and API keys. Removing someone deletes
 everything they saved.
 
+**Manage** next to each person can also:
+- **Make admin** or **Make member**. Admins can do everything above, so only make someone an admin if you'd trust
+  them with the server. Nobody can change their own role, so there is always at least one admin. The shared Claude
+  key is always the first admin's, and other admins only use it if it's shared with them.
+- **Reset password link**: a one-time link, shown once and good for 24 hours, that lets them choose a new password.
+  Using it signs them out everywhere else.
+
 Invited users can't save pages from your private network, and their videos are downloaded without your
-Instagram cookies. Only the admin's saves can do either.
+Instagram cookies. Only admins' saves can do either.
 
 Upgrading from before 1.8? Your password becomes an account named `admin`, which keeps everything you saved.
 Sign in with `admin` and your usual password.

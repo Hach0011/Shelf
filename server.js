@@ -13,7 +13,7 @@ import { reveal, seal } from './lib/secret.js';
 import { makeThumb } from './lib/thumbs.js';
 import { analyseVideo, isInstagram } from './lib/video.js';
 import {
-  adminPage, highlightsPage, joinPage, listPage, loginPage, messagePage, readerPage, readingTestPage, savePage, settingsPage, setupPage, updatePage,
+  adminPage, highlightsPage, joinPage, resetPage, listPage, loginPage, messagePage, readerPage, readingTestPage, savePage, settingsPage, setupPage, updatePage,
 } from './lib/views.js';
 
 // Only used to create the first account, named "admin", when there are none. Accounts are set up in the app.
@@ -123,7 +123,7 @@ if (!db.prepare("SELECT 1 FROM pragma_table_info('tokens') WHERE name = 'user_id
 }
 for (const [table, name, type] of [['users', 'shared_key', 'INTEGER NOT NULL DEFAULT 0'], ['users', 'seen_at', 'TEXT'],
   ['users', 'wpm', 'INTEGER NOT NULL DEFAULT 230'],
-  ['invites', 'share_key', 'INTEGER NOT NULL DEFAULT 0']]) {
+  ['invites', 'share_key', 'INTEGER NOT NULL DEFAULT 0'], ['invites', 'user_id', 'INTEGER']]) {
   if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
 }
 // Before 1.8 there was one reading list, with each link saved once. Now each person has their own, so the
@@ -154,7 +154,8 @@ const adminKey = () => {
   const admin = db.prepare('SELECT api_key FROM users WHERE admin = 1 ORDER BY id LIMIT 1').get();
   return admin ? reveal(admin.api_key) || ENV_KEY : '';
 };
-const keyFor = (user) => reveal(user?.api_key) || (user?.admin || user?.shared_key ? adminKey() : '');
+const ownerId = () => db.prepare('SELECT id FROM users WHERE admin = 1 ORDER BY id LIMIT 1').get()?.id;
+const keyFor = (user) => reveal(user?.api_key) || (user && (user.id === ownerId() || user.shared_key) ? adminKey() : '');
 const keyOf = (item) => keyFor(getUser(item.user_id));
 // Only the admin's saves may reach the server's own network or use its Instagram cookies.
 const isAdmin = (userId) => Boolean(getUser(userId)?.admin);
@@ -368,7 +369,7 @@ function remove(id) {
 
 function removeUser(id) {
   for (const item of db.prepare('SELECT id FROM items WHERE user_id = ?').all(id)) remove(item.id);
-  for (const table of ['tokens', 'sessions']) db.prepare(`DELETE FROM ${table} WHERE user_id = ?`).run(id);
+  for (const table of ['tokens', 'sessions', 'invites']) db.prepare(`DELETE FROM ${table} WHERE user_id = ?`).run(id);
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
 }
 
@@ -509,23 +510,23 @@ const settings = async (req, { result, token, error } = {}) => {
       error,
       name: user.name, admin: Boolean(user.admin), wpm: user.wpm,
       notice: SAVED[new URL(req.url, 'http://localhost').searchParams.get('saved')],
-      keyFrom: user.api_key ? 'app' : !keyFor(user) ? '' : user.admin ? 'env' : 'shared',
+      keyFrom: user.api_key ? 'app' : !keyFor(user) ? '' : user.id === ownerId() ? 'env' : 'shared',
       // A shared key stays hidden from the people it's shared with, even its last characters.
-      keyEnd: user.api_key || user.admin ? keyFor(user).slice(-4) : '',
+      keyEnd: user.api_key || user.id === ownerId() ? keyFor(user).slice(-4) : '',
     },
     side: sidebar(req, 'settings'), origin: originOf(req), result, token, version: VERSION,
     tokens: db.prepare('SELECT id, name, created_at, used_at FROM tokens WHERE user_id = ? ORDER BY id DESC').all(user.id),
   });
 };
 // The server and everyone's accounts, for the admin only.
-const admin = async (req, { invite } = {}) => adminPage({
-  side: sidebar(req, 'admin'), origin: originOf(req), version: VERSION, me: req.user.id, invite, hasKey: Boolean(adminKey()),
+const admin = async (req, { invite, reset } = {}) => adminPage({
+  side: sidebar(req, 'admin'), origin: originOf(req), version: VERSION, me: req.user.id, owner: ownerId(), invite, reset, hasKey: Boolean(adminKey()),
   backups: backupNames(), update: await updateState(), storage: await storageUsed(),
   cert: CERT && { expires: CERT.expires.toISOString(), days: certDaysLeft() },
   users: db.prepare(`SELECT id, name, admin, shared_key, api_key != '' AS own_key, created_at, seen_at,
     (SELECT COUNT(*) FROM items WHERE user_id = users.id) AS items
     FROM users ORDER BY id`).all(),
-  invites: db.prepare('SELECT id, created_at, expires_at, share_key FROM invites WHERE expires_at > ? ORDER BY id')
+  invites: db.prepare('SELECT id, created_at, expires_at, share_key FROM invites WHERE user_id IS NULL AND expires_at > ? ORDER BY id')
     .all(new Date().toISOString()),
 });
 
@@ -793,11 +794,23 @@ async function handle(req, res) {
   if (join) {
     if (blocked(ip)) return slowDown();
     const hash = tokenHash(join[1]);
-    const found = db.prepare('SELECT share_key FROM invites WHERE hash = ? AND expires_at > ?').get(hash, new Date().toISOString());
+    const found = db.prepare('SELECT share_key, user_id FROM invites WHERE hash = ? AND expires_at > ?').get(hash, new Date().toISOString());
     if (!found) {
       fail(ip);
-      return send(res, 404, messagePage('This invite has run out',
-        'It has been used, cancelled or is more than 7 days old. Ask for a new one.', '/login'));
+      return send(res, 404, messagePage('This link has run out',
+        'It has been used, cancelled or is too old. Ask the admin for a new one.', '/login'));
+    }
+    if (found.user_id) {
+      const who = getUser(found.user_id);
+      if (req.method !== 'POST') return send(res, 200, resetPage(who.name));
+      const form = await readBody(req);
+      const problem = passwordProblem(String(form.password ?? ''), String(form.confirm ?? ''));
+      if (problem) return send(res, 400, resetPage(who.name, problem));
+      if (!db.prepare('DELETE FROM invites WHERE hash = ?').run(hash).changes) return redirect(res, req.url);
+      db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashPassword(form.password), who.id);
+      // Signs them out everywhere, and any other reset link for them stops working.
+      for (const table of ['sessions', 'invites']) db.prepare(`DELETE FROM ${table} WHERE user_id = ?`).run(who.id);
+      return redirect(res, '/', startSession(req, who.id));
     }
     if (req.method !== 'POST') return send(res, 200, joinPage());
     const form = await readBody(req);
@@ -975,8 +988,25 @@ async function handle(req, res) {
   }
   const sharing = req.method === 'POST' && pathname.match(/^\/users\/(\d+)\/share$/);
   if (sharing) {
-    db.prepare('UPDATE users SET shared_key = ? WHERE id = ? AND admin = 0').run((await readBody(req)).share === '1' ? 1 : 0, Number(sharing[1]));
+    // ponytail: any admin can share the first admin's key; admins are trusted with the whole server anyway.
+    db.prepare('UPDATE users SET shared_key = ? WHERE id = ? AND id != ?').run((await readBody(req)).share === '1' ? 1 : 0, Number(sharing[1]), ownerId());
     return redirect(res, '/admin#users');
+  }
+  const role = req.method === 'POST' && pathname.match(/^\/users\/(\d+)\/role$/);
+  if (role) {
+    if (Number(role[1]) === user.id) return send(res, 400, messagePage('Not changed', "You can't change your own role.", '/admin#users'));
+    db.prepare('UPDATE users SET admin = ? WHERE id = ?').run((await readBody(req)).admin === '1' ? 1 : 0, Number(role[1]));
+    return redirect(res, '/admin#users');
+  }
+  const resetting = req.method === 'POST' && pathname.match(/^\/users\/(\d+)\/reset$/);
+  if (resetting) {
+    const who = getUser(Number(resetting[1]));
+    if (!who || who.id === user.id) return redirect(res, '/admin#users');
+    // Shown on this one page only: just its hash is kept. Good for a day.
+    const link = crypto.randomBytes(32).toString('base64url');
+    db.prepare('INSERT INTO invites (hash, created_at, expires_at, user_id) VALUES (?, ?, ?, ?)')
+      .run(tokenHash(link), new Date().toISOString(), new Date(Date.now() + 86_400_000).toISOString(), who.id);
+    return send(res, 200, await admin(req, { reset: { name: who.name, link: `${originOf(req)}/join/${link}` } }));
   }
   const removing = req.method === 'POST' && pathname.match(/^\/users\/(\d+)\/delete$/);
   if (removing) {

@@ -202,6 +202,26 @@ test('accounts: set up, invite someone, keep reading lists apart', async (t) => 
   assert.doesNotMatch(friendSettings, /ghij|sk-ant-test/, "they still can't see it");
   assert.match(await (await go('/admin', null, cookie)).text(), /<b>friend<\/b>[\s\S]*Uses your Claude key/);
 
+  // Roles, and password reset links made by the admin.
+  const friendId = (await (await go('/admin', null, cookie)).text()).match(/<b>friend<\/b>[\s\S]*?action="\/users\/(\d+)\/role"/)[1];
+  assert.equal((await go('/users/1/role', { admin: '0' }, cookie)).status, 400, "the admin can't demote themself");
+  assert.equal((await go(`/users/${friendId}/role`, { admin: '1' }, guest)).status, 403, 'only an admin changes roles');
+  assert.equal((await go(`/users/${friendId}/role`, { admin: '1' }, cookie)).status, 303);
+  assert.equal((await go('/admin', null, friend)).status, 200, 'a new admin can open Admin');
+  assert.doesNotMatch(await (await go('/settings', null, friend)).text(), /ghij|sk-ant-test/, "being made admin doesn't show them the key");
+  await go(`/users/${friendId}/role`, { admin: '0' }, cookie);
+  assert.equal((await go('/admin', null, friend)).status, 403, 'a member again can not');
+  const resetLink = (await (await go(`/users/${friendId}/reset`, {}, cookie)).text()).match(/data-copy="http:\/\/[^"]+(\/join\/[\w-]{43})"/)[1];
+  assert.doesNotMatch(await (await go('/admin', null, cookie)).text(), /Pending invite/, "a reset link isn't listed as an invite");
+  assert.match(await (await go(resetLink)).text(), /new password for <b>friend<\/b>/);
+  assert.equal((await go(resetLink, { password: 'short', confirm: 'short' })).status, 400);
+  const reset = await go(resetLink, { name: 'owner', password: 'friend-new-pass', confirm: 'friend-new-pass' });
+  assert.equal(reset.headers.get('location'), '/');
+  assert.match((await go('/settings', null, friend)).headers.get('location'), /^\/login/, 'their old sessions end');
+  assert.equal((await go(resetLink)).status, 404, 'a reset link works once');
+  assert.ok(cookieOf(await go('/login', { name: 'friend', password: 'friend-new-pass' })), 'the new password works');
+  assert.ok(cookieOf(await go('/login', { name: 'owner', password: 'second-pass' })), "nobody else's password changed");
+
   // Removing someone removes everything of theirs.
   assert.doesNotMatch(settingsPage, /action="\/users\/1\/delete"/, "the admin can't remove themself");
   assert.equal((await go(`/users/${guestId}/delete`, {}, cookie)).status, 303);
