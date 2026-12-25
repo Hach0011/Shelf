@@ -2,21 +2,21 @@
 
 A vibe coded, self-hosted read-it-later app that runs in one container.
 
-- Save pages with a Chromium extension, by pasting a link, or by sharing from your phone
+- Save pages with a Chromium extension, a bookmarklet, by pasting a link, or by sharing from your phone
 - Clean reader view with focus mode, text size, serif or sans, and light, sepia or dark themes
 - Works on phones and can be added to the home screen
 - Claude summaries, only when you ask
 - Instagram videos: what they're about, the transcript and any links mentioned
-- Tags, favourites, archive, search and sorting
+- Tags, favourites, archive, mark as unread, search and sorting (press `/` to search, `f` for focus mode)
 - Highlights and notes, reading progress, and Markdown or JSON export
 - A reading speed test, so reading times match how fast you read
 - Thumbnails, and archive, delete or summarise one item or many from the list
-- Import from Raindrop.io, download the extension, and install new releases from GitHub in the web app
+- Import from Raindrop.io or another CSV, daily backups, and one-click updates from GitHub releases
 - Several people, each with their own reading list and Claude API key, joining by invite link
 
 ## Start it
 
-You need a machine with Docker and Git.
+You need a machine with Docker (including Compose) and Git, with ports 80 and 443 free.
 
 1. Get the code. `mkdir updates` makes sure that folder belongs to you and not to Docker:
 
@@ -30,8 +30,9 @@ You need a machine with Docker and Git.
    docker compose up -d --build
    ```
 
-3. Open <http://localhost> and create the admin account: a username, a password and, if you like, your Claude API key (create one at
-   <https://platform.claude.com>). You can change the password and key later in **Settings > Account**.
+3. Open <http://localhost>, or the machine's address from another device, and create the admin account: a username,
+   a password and, if you like, your Claude API key (create one at <https://platform.claude.com>). Without a key,
+   everything works except summaries and Instagram video analysis. You can change the password and key later in **Settings > Account**.
 
 Whoever opens a new install first becomes its admin, so set it up before anyone else can reach it, for example
 before opening it to the internet, or put a `SETUP_CODE` in `.env` so only you can. Passwords are stored only as
@@ -40,13 +41,13 @@ hashes and API keys are encrypted. To update from the web app, see
 
 ## Users
 
-The admin can invite people from **Admin > Users**, which makes a one-time link that works for 7 days. Each
+Admins can invite people from **Admin > Users**, which makes a one-time link that works for 7 days. Each
 person chooses their own username and password and gets their own reading list, highlights and access tokens,
 which nobody else can see in the app. Each person adds their own Claude API key, so their summaries are billed
-to them, or the admin can share theirs without the other person seeing it: tick **Let them use my Claude key** when
+to them, or the first admin can share theirs without the other person seeing it: tick **Let them use my Claude key** when
 creating the invite, or choose **Manage > Share my key** next to someone who has already joined.
 A key the person saves themselves takes priority. Only admins can install updates, download the whole database,
-and invite or remove people. That database holds everyone's lists and API keys. Removing someone deletes
+and invite or remove people. That database holds everyone's lists and their API keys, encrypted. Removing someone deletes
 everything they saved.
 
 **Manage** next to each person can also:
@@ -64,7 +65,7 @@ Sign in with `admin` and your usual password.
 
 ## Browser extension (Chrome, Edge, Brave and other Chromium browsers)
 
-Open **Settings** in the web app to download it, along with these steps. Browsers don't let a website
+Open **Settings > Saving links** in the web app to download it, along with these steps. Browsers don't let a website
 install an extension for you.
 
 1. Extract the zip somewhere you'll keep it (or use the `extension` folder from this project).
@@ -78,9 +79,13 @@ so articles behind a login still save. The popup then lets you add tags or mark 
 a link or a page to save it without opening the popup; the menu can be turned off in the extension's options.
 
 The extension never holds your password. Its token can only save links, is stored on the server as a hash,
-and can be revoked in Settings. It only connects over HTTPS (or to `localhost`), and it removes form fields
-and scripts from a page before sending it. After updating from an older copy, click reload on
+and can be revoked in Settings. It only connects over HTTPS (or to `localhost`), so set up [HTTPS](#https) first.
+It removes form fields, scripts and embedded frames from a page before sending it. After updating from an older copy, click reload on
 `chrome://extensions`, which also deletes the password it had stored.
+
+### Bookmarklet
+
+In any other browser, drag **Save to Shelf** from **Settings > Saving links** to the bookmarks bar.
 
 ## On your phone
 
@@ -104,16 +109,15 @@ To share links straight into it you have two options:
 
 If it doesn't save, add a **Show Result** action at the end to see the server's reply.
 
-You can also drag the **Save to Shelf** bookmarklet from **Settings** to your browser's bookmarks bar.
-
-For HTTPS, put it behind a reverse proxy, or use Tailscale (`tailscale serve --bg 80`), which also lets you
-reach it away from home without opening a port. Don't expose it to the internet over plain HTTP.
-
-Ten wrong passwords lock an address out for 15 minutes. Behind a proxy every visitor shares the proxy's
-address, so set `TRUST_PROXY=1` to count each one separately. Only do that if the proxy is the sole way in:
-make both ports in `compose.yaml` start with `127.0.0.1:`, or anyone reaching it directly can fake their address.
-
 ## HTTPS
+
+The extension, and sharing from Android, need HTTPS. Don't expose the app to the internet over plain HTTP. Pick one:
+
+- **Your own certificate**, which the app serves itself.
+- **A reverse proxy** you already run.
+- **Tailscale** (`tailscale serve --bg 80`), which also lets you reach it away from home without opening a port.
+
+### Your own certificate
 
 With a certificate installed, the app also serves HTTPS on port 443. Point a name the certificate covers at
 the server, then run these on the server, in the app's folder. Join your certificate and the CA bundle:
@@ -139,20 +143,46 @@ Once a certificate is installed, plain HTTP (port 80) only sends visitors on to 
 use HTTPS for this name from then on. **Admin** shows when the certificate expires, and a warning appears in
 the sidebar in its last 30 days.
 
-## Importing bookmarks
+### Behind a reverse proxy
+
+Send it to the app's plain HTTP port and don't install a certificate in the app. The proxy has to pass on the
+`Host` header and set `X-Forwarded-Proto`, or the links the app makes will be wrong.
+
+If the proxy runs on the same machine, put this in a file named `compose.override.yaml` next to `compose.yaml`, run
+`docker compose up -d`, and point the proxy at `127.0.0.1:8080`. It frees ports 80 and 443 and makes the proxy the only
+way in. Don't edit `compose.yaml` itself, because updates replace it. This needs Docker Compose 2.24.4 or newer.
+
+```yaml
+services:
+  readlater:
+    ports: !override
+      - "127.0.0.1:8080:8080"
+```
+
+Ten failed attempts (a wrong password, access token or setup code) lock an address out for 15 minutes. Behind a proxy
+every visitor shares the proxy's address, so set `TRUST_PROXY=1` to count each one separately, using the
+`X-Forwarded-For` header. Only do that if the proxy is the sole way in, as above, or anyone reaching the app
+directly can fake their address.
+
+## Import and export
 
 Under **Settings > Import & export**, upload a CSV exported from Raindrop.io. Titles, dates, tags, folders (as tags),
 favourites, notes, highlights and cover images come across. Links you've already saved aren't added again.
+
+A CSV from anywhere else works too if it has a `url` column. These are used when present: `title`, `excerpt`,
+`note`, `folder`, `tags`, `created`, `cover`, `highlights` and `favorite`.
 
 Article text is then fetched one page at a time. A page that can't be read keeps its imported excerpt and
 gets a **Fetch article** button. Instagram videos are not analysed on import, so importing costs nothing:
 open one and choose **Analyse with Claude**.
 
+The same page exports everything you've saved, with tags, highlights and notes, as JSON or Markdown.
+
 ## Instagram videos
 
-Save an Instagram reel or post link and it is analysed automatically, one at a time. The server downloads
-the video, takes up to 20 still frames, transcribes the audio locally with Whisper, and sends the frames,
-transcript and caption to Claude. The first video is slower because the speech model is downloaded.
+With a Claude API key set, save an Instagram reel or post link and it is analysed automatically, one at a time. The
+server downloads the video, takes up to 20 still frames, transcribes the audio locally with Whisper, and sends the
+frames, transcript and caption to Claude. The first video is slower because the speech model is downloaded.
 
 **Instagram often refuses anonymous downloads.** If you see a "login required" or "rate-limit" error,
 export your Instagram cookies in Netscape `cookies.txt` format to your Downloads folder and copy the file in:
@@ -161,9 +191,9 @@ export your Instagram cookies in Netscape `cookies.txt` format to your Downloads
 docker compose cp "$HOME/Downloads/cookies.txt" readlater:/data/cookies.txt
 ```
 
-Only the admin's videos use these cookies. Then delete the downloaded file. Those cookies give full access to that account, so keep them out of this
-folder and any other synced one. Instagram may also restrict accounts that download automatically, so a
-spare account is safer than your main one.
+Then delete the downloaded file. Only admins' videos use these cookies. They give full access to that account, so
+keep them out of this folder and any other synced one. Instagram may also restrict accounts that download
+automatically, so a spare account is safer than your main one.
 
 If downloads stop working, update the downloader. yt-dlp is pinned to one release and checked before use. In
 the `Dockerfile`, change the release in its address to the newest one from
@@ -174,12 +204,12 @@ the `Dockerfile`, change the release in its address to the newest one from
 docker compose up -d --build
 ```
 
-Limits: photo-only posts aren't supported, a "link in bio" can't be followed, and speech is assumed to be
+Limits: photo-only posts and videos over 200 MB aren't supported, a "link in bio" can't be followed, and speech is assumed to be
 English unless you set `WHISPER_LANGUAGE`.
 
 ## Settings
 
-All optional. Put them in a `.env` file next to `compose.yaml`.
+All optional. Put them in a `.env` file next to `compose.yaml`, then run `docker compose up -d` to apply them.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -188,13 +218,13 @@ All optional. Put them in a `.env` file next to `compose.yaml`.
 | `SECRET_KEY` | | Any long text. Encrypts saved Claude keys with this instead of the key file in the data volume, so a copy of the whole volume doesn't reveal them. Set it before the first key is saved, or save the keys again |
 | `ANTHROPIC_API_KEY` | | The admin's Claude API key, unless they save one in the app |
 | `GITHUB_REPO` | `Hach0011/Shelf` | Where to check for new releases. Set it empty to stop |
-| `TRUST_PROXY` | | `1` counts failed sign-ins per visitor behind a proxy. See below |
+| `TRUST_PROXY` | | `1` counts failed sign-ins per visitor behind a proxy. See [Behind a reverse proxy](#behind-a-reverse-proxy) |
 | `ANTHROPIC_MODEL` | `claude-opus-5-5` | `claude-sonnet-5-5` costs about half as much |
 | `WHISPER_MODEL` | `Xenova/whisper-base` | `Xenova/whisper-small` is more accurate and slower |
 | `WHISPER_LANGUAGE` | `english` | Language spoken in videos |
 | `VIDEO_MAX_FRAMES` | `20` | Fewer frames cost less but may miss on-screen text |
 
-Summaries and video analysis are billed to your API account. Article text, or a video's frames,
+Summaries and video analysis are billed to the API account whose key is used. Article text (up to 100,000 characters), or a video's frames,
 caption and transcript, are sent to Anthropic when you use them.
 
 ## Updating
@@ -206,7 +236,7 @@ and go back to the previous version if the new one doesn't start. The update pag
 with the server's output underneath; it is also in `updates/build.log`. Afterwards the updater clears unused
 Docker images and trims the build cache to about 2 GB, including any from other projects on that server.
 
-Turn this on once, as the user who runs Docker (user ID 1000):
+Turn this on once, on a Linux server with cron and Python 3, as the user who runs Docker (user ID 1000):
 
 ```sh
 bash install-updater.sh
@@ -214,13 +244,24 @@ bash install-updater.sh
 
 That adds a cron job that runs `update.sh` every minute. It does nothing until you click **Install**.
 
-To publish a release, set the new version in `package.json`, commit and push, then create a release on GitHub
+If you'd rather not turn that on, update by hand in the app's folder. Once you've installed an update from the web app,
+keep using the web app, because it replaces files that `git pull` would then refuse to overwrite.
+
+```sh
+git pull
+```
+
+```sh
+docker compose up -d --build
+```
+
+To publish releases from your own copy, set `GITHUB_REPO` to it. Then set the new version in `package.json`, commit and push, then create a release on GitHub
 whose tag is that version with a `v` in front, such as `v1.6.0`. Its description is shown as what's new. A
 release whose `package.json` doesn't match its tag is refused. Pushing a tag isn't enough: the app only offers
 published releases.
 
-Anyone who can push to that repository, or sign in to your GitHub account, could run code on your server through
-a release, so turn on two-factor sign-in for GitHub. To turn updating off, run `crontab -e` and delete the
+Installing a release runs its code on your server, so only use a repository whose owner you trust. If it's yours,
+turn on two-factor sign-in for GitHub. To turn updating off, run `crontab -e` and delete the
 `update.sh` line.
 
 ## Backup
@@ -263,7 +304,8 @@ docker compose start
 
 ## Development
 
-Needs Node 24. Tests use a stand-in for the Claude API, so they cost nothing.
+Needs Node 24 and `ffmpeg`. Tests use a stand-in for the Claude API, so they cost nothing. Run them on Linux, as GitHub
+Actions does: two of them fail on Windows.
 
 ```sh
 npm ci
