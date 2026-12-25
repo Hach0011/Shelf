@@ -351,6 +351,12 @@ test('server: sign in, save, read, summarise, organise, delete', async (t) => {
   // reading progress and highlights
   assert.equal((await post(`${item}/progress`, { progress: '40' })).status, 204);
   assert.match(await get('/?view=progress'), /Test article[\s\S]*40% read/);
+  assert.match(await get(item), /aria-label="Mark as unread"/, 'a started article can be marked unread');
+  await post(`${item}/archive`, {});
+  assert.equal((await post(`${item}/unread`, {})).headers.get('location'), '/', 'Mark as unread goes back to the list');
+  assert.doesNotMatch(await get('/?view=progress'), /Test article/, 'and starts it again from 0%');
+  assert.match(await get('/'), /Test article/, 'out of the archive');
+  assert.equal((await post(`${item}/progress`, { progress: '40' })).status, 204);
   assert.equal((await post(`${item}/highlight`, { quote: ' ' })).status, 400);
   assert.equal((await post(`${item}/highlight`, { quote: 'a fine <habit>', note: 'mine' })).status, 204);
   assert.match(await get(item), /data-quote="a fine &lt;habit&gt;" data-note="mine"/);

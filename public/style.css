@@ -130,7 +130,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px soli
 .warn { padding: 8px 12px 0; font-size: 12px; }
 .warn a { color: var(--danger); }
 .page { flex: 1; min-width: 0; padding: 24px 48px 80px; }
-.column { max-width: 960px; margin: 0; display: flex; flex-direction: column; gap: 24px; }
+.column { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
 .column.narrower { max-width: 880px; padding-top: 24px; gap: 28px; }
 .column.narrow { max-width: 820px; padding-top: 24px; gap: 40px; }
 
@@ -169,7 +169,7 @@ progress { width: 160px; height: 4px; border: 0; border-radius: 2px; overflow: h
 progress::-webkit-progress-bar { background: var(--line); }
 progress::-webkit-progress-value { background: var(--accent); }
 progress::-moz-progress-bar { background: var(--accent); }
-.quick { flex: none; display: flex; gap: 4px; align-items: flex-start; }
+.quick { flex: none; display: flex; gap: 4px; align-items: flex-start; justify-content: flex-end; min-width: 188px; }
 .quick button.iconbtn { border: 0; }
 
 /* reader */

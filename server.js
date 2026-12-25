@@ -380,7 +380,7 @@ function bulk(user, action, ids) {
     if (!item) continue;
     if (action === 'delete') remove(id);
     else if (action === 'archive') update(id, { status: 'archived' });
-    else if (action === 'unarchive') update(id, { status: 'unread' });
+    else if (action === 'unarchive') update(id, { status: 'unread', progress: 0 }); // Mark as unread: back in the list, from the start
     else if (action === 'favourite') update(id, { favourite: item.favourite ? 0 : 1 });
     else if (action === 'summarise') {
       // Anything already done is left alone, so it isn't billed twice.
@@ -1069,6 +1069,9 @@ async function handle(req, res) {
       }
       break;
     case 'favourite': update(item.id, { favourite: item.favourite ? 0 : 1 }); break;
+    case 'unread':
+      update(item.id, { status: 'unread', progress: 0 });
+      return redirect(res, '/');
     case 'archive':
       update(item.id, { status: item.status === 'archived' ? 'unread' : 'archived' });
       return redirect(res, form.stay ? back : '/');
